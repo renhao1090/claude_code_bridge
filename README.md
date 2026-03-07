@@ -404,7 +404,6 @@ ccb -a codex gemini opencode  # Auto-approval mode with multiple providers
 ccb -a -r codex gemini opencode claude  # Auto + resume for all providers
 
 tmux tip: CCB's tmux status/pane theming is enabled only while CCB is running.
-tmux tip: press `Ctrl+b` then `Space` to cycle tmux layouts. You can press it repeatedly to keep switching layouts.
 
 Layout rule: the last provider runs in the current pane. Extras are ordered as `[cmd?, reversed providers]`; the first extra goes to the top-right, then the left column fills top-to-bottom, then the right column fills top-to-bottom. Examples: 4 panes = left2/right2, 5 panes = left2/right3.
 Note: `ccb up` is removed; use `ccb ...` or configure `ccb.config`.
@@ -599,6 +598,9 @@ Once started, collaborate naturally. Claude will detect when to delegate tasks.
 - `/ask <provider> <message>` - Request skill (background by default; foreground in managed Codex sessions)
 - `/cping <provider>` - Connectivity test skill
 - `/pend <provider>` - Reply fetch skill
+- `/review <step|task>` - Dual review with Codex plus a cross-review provider
+- `/tp <requirement>` - Create `.ccb/` task plan artifacts for AutoFlow
+- `/tr` - Execute the current AutoFlow step and advance task state
 
 ### Cross-Platform Support
 - **Linux/macOS/WSL**: Uses `tmux` as terminal backend

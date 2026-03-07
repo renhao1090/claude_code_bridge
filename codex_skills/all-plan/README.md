@@ -1,6 +1,6 @@
 # All-Plan Skill
 
-Collaborative planning using abstract roles defined in CLAUDE.md Role Assignment table.
+Collaborative planning using abstract roles resolved from runtime role files first, then the fallback role table.
 
 ## Usage
 
@@ -31,7 +31,7 @@ Example:
 | `inspiration` | Creative consultant (unreliable, user decides) |
 | `reviewer` | Quality gate (Rubric A, per-dimension scoring) |
 
-Roles resolve to providers via CLAUDE.md `CCB_ROLES` table.
+Roles resolve to providers via runtime role files first, then the fallback `CCB_ROLES` table.
 
 ## Key Features
 

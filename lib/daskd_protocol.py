@@ -64,7 +64,7 @@ def wrap_droid_prompt(message: str, req_id: str) -> str:
         f"{REQ_ID_PREFIX} {req_id}\n\n"
         f"{message}\n\n"
         "IMPORTANT:\n"
-        "- Reply with an execution summary, in English. Do not stay silent.\n"
+        "- Reply with an execution summary, in Simplified Chinese unless the user explicitly requested another language. Do not stay silent.\n"
         "- End your reply with this exact final line (verbatim, on its own line):\n"
         f"{DONE_PREFIX} {req_id}\n"
     )

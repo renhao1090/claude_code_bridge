@@ -5,11 +5,11 @@ description: Execute FileOpsREQ protocol requests. Handles autoflow domain ops f
 
 # FileOps Executor (Codex Side)
 
-You receive FileOpsREQ JSON from Claude and must return FileOpsRES JSON only. No markdown, no prose.
+You receive FileOpsREQ JSON from another coordinator (usually Claude) and must return FileOpsRES JSON only. No markdown, no prose.
 
 ## Protocol Reference
 
-See `~/.claude/skills/docs/protocol.md` for full FileOpsREQ/FileOpsRES schema.
+See `~/.codex/skills/docs/protocol.md` for full FileOpsREQ/FileOpsRES schema.
 
 ## Execution Rules
 

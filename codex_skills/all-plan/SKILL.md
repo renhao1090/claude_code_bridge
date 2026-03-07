@@ -7,7 +7,7 @@ metadata:
 
 # All Plan (Codex Version)
 
-Collaborative planning using abstract roles defined in CLAUDE.md Role Assignment table.
+Collaborative planning using abstract roles resolved from runtime role files first, then the fallback role table.
 
 Highlights:
 - 5-Dimension requirement clarification (retained)
@@ -15,5 +15,10 @@ Highlights:
 - `designer` creates the full plan independently
 - `reviewer` scores the plan using Rubric A (must pass >= 7.0)
 - Auto-correction loop (max 3 rounds)
+
+Execution notes:
+- Run this skill from the pane of the resolved `designer`
+- For `inspiration` and `reviewer`, use direct foreground shell calls (`ask --foreground`), not the `/ask` skill
+- If the resolved `designer` is not the current host, stop and tell the user to run `/all-plan` from that provider pane
 
 For full instructions, see `references/flow.md`

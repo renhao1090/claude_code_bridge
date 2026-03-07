@@ -1,10 +1,10 @@
 # All Plan (Codex Version)
 
-Planning skill using abstract roles defined in CLAUDE.md Role Assignment table.
+Planning skill using abstract roles resolved from runtime role files first, then the fallback role table.
 
 **Usage**: For complex features or architectural decisions requiring thorough planning.
 
-**Roles used by this skill** (resolve to providers via CLAUDE.md `CCB_ROLES`):
+**Roles used by this skill** (resolve in this order: `.autoflow/roles.session.json` → `.autoflow/roles.json` → fallback role table):
 - `designer` — Primary planner, owns the plan from start to finish
 - `inspiration` — Creative brainstorming consultant (unreliable, use with judgment)
 - `reviewer` — Scored quality gate, evaluates the plan using Rubric A (must pass >= 7.0)
@@ -168,6 +168,12 @@ Use available tools to understand:
 - Dependencies and tech stack
 - Related existing implementations
 
+If the current directory has little or no meaningful project context (for example: almost no source files, no recognizable stack, or obviously unrelated files), do NOT silently assume a generic solution.
+Instead:
+1. State clearly that the current directory lacks usable project context
+2. Ask the user whether to continue with a generic plan or switch to the target project directory
+3. Only proceed with a generic plan if the user explicitly confirms
+
 **1.3 Research (if needed)**
 
 If the requirement involves:
@@ -217,9 +223,12 @@ Send the design brief to `inspiration` for creative input. The `inspiration` pro
 
 **2.1 Request Inspiration**
 
-Send to `inspiration` (via `/ask`):
+Run a direct foreground shell call to `inspiration` (NOT the `/ask` skill; `/ask` is async and would end the turn). If the resolved `inspiration` provider is the current host, generate this phase locally instead of recursively calling yourself:
 
-```
+```bash
+CCB_CALLER=codex ask <inspiration-provider> --foreground <<'EOF'
+请使用简体中文作答。
+
 You are a creative brainstorming partner. Based on this design brief, provide INSPIRATION and CREATIVE IDEAS — not a full implementation plan.
 
 DESIGN BRIEF:
@@ -233,9 +242,10 @@ Provide:
 5) Analogies from other domains that could inform the design
 
 Be bold and creative. Practical feasibility is secondary — inspiration is the goal.
+EOF
 ```
 
-Save response as `inspiration_response`.
+Capture stdout and save it as `inspiration_response`.
 
 **2.2 The `designer` Filters Inspiration Ideas**
 
@@ -270,6 +280,8 @@ Save filtered result as `adopted_inspiration`.
 ### Phase 3: The `designer` Creates the Plan
 
 The `designer` is the sole planner. Use the design brief, project context, research findings, and adopted inspiration to create a complete implementation plan.
+
+If the resolved `designer` is not Codex, stop here and tell the user to switch to the resolved `designer` pane and re-run `/all-plan`. Do NOT silently draft the plan locally as a substitute for another `designer`.
 
 **3.1 Draft the Plan**
 
@@ -314,15 +326,25 @@ Save as `plan_draft_v1`.
 
 ### Phase 4: Scored Review
 
-Submit the plan to `reviewer` for scored review using Rubric A (defined in CLAUDE.md).
+Submit the plan to `reviewer` for scored review using the inline Rubric A below.
 
 **4.1 Submit Plan for Review**
 
-Send to `reviewer` (via `/ask`):
+Run a direct foreground shell call to `reviewer` (NOT the `/ask` skill; `/ask` is async and would end the turn). If the resolved `reviewer` provider is the current host, perform the review locally instead of recursively calling yourself:
 
-```
+```bash
+CCB_CALLER=codex ask <reviewer-provider> --foreground <<'EOF'
 [PLAN REVIEW REQUEST]
+请使用简体中文作答；如果必须返回 JSON，请保持 JSON 键名为英文，仅将自然语言内容写成中文。
+
 Review the following implementation plan using Rubric A. Score EACH dimension individually with detailed feedback.
+Rubric A dimensions and weights:
+- clarity: 20%
+- completeness: 25%
+- feasibility: 25%
+- risk_assessment: 15%
+- requirement_alignment: 15%
+
 Return your response as JSON with this exact structure:
 {
   "review_type": "plan",
@@ -366,6 +388,7 @@ Return your response as JSON with this exact structure:
 --- PLAN START ---
 [plan_draft_v1]
 --- PLAN END ---
+EOF
 ```
 
 **4.2 Parse and Judge**
@@ -610,7 +633,8 @@ Next: Review the plan and proceed with implementation when ready.
 
 - This skill is designed for complex features or architectural decisions
 - For simple tasks, use direct implementation instead
-- Resolve `inspiration` and `reviewer` to providers via CLAUDE.md Role Assignment, then use `/ask <provider>`
-- If `inspiration` provider is not available, skip Phase 2 and proceed directly to Phase 3
-- If `reviewer` provider is not available, skip Phase 4 and present the plan directly to user
+- Resolve `inspiration` and `reviewer` via runtime role files first. If no runtime override exists, use the fallback role table.
+- Do NOT use the `/ask` skill for Phase 2 or Phase 4; use direct foreground `ask --foreground` so the same turn can continue after the reply arrives.
+- If `inspiration` is explicitly disabled (`null` / `off`) or the provider is not available, skip Phase 2 and proceed directly to Phase 3
+- If `reviewer` is explicitly disabled (`null` / `off`) or the provider is not available, skip Phase 4 and present the plan directly to user
 - Plans are saved to `plans/` directory with descriptive filenames

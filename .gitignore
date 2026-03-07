@@ -16,6 +16,8 @@ tests/
 .ccb/history/
 .ccb/.*-session*
 .ccb/ccb.config
+.autoflow/roles.session.json
+.autoflow/roles.json
 .codex-session
 .gemini-session
 .claude-session

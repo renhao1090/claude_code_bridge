@@ -439,7 +439,7 @@ function Install-CodexSkills {
   }
 
   Write-Host "Installing Codex skills (PowerShell SKILL.md templates)..."
-  Get-ChildItem -Path $skillsSrc -Directory | ForEach-Object {
+  Get-ChildItem -Path $skillsSrc -Directory | Where-Object { $_.Name -ne "docs" } | ForEach-Object {
     $skillName = $_.Name
     $srcDir = $_.FullName
     $dstDir = Join-Path $skillsDst $skillName
@@ -469,6 +469,17 @@ function Install-CodexSkills {
 
     Write-Host "  Updated Codex skill: $skillName"
   }
+
+  $srcDocs = Join-Path $skillsSrc "docs"
+  if (Test-Path $srcDocs) {
+    $dstDocs = Join-Path $skillsDst "docs"
+    if (Test-Path $dstDocs) {
+      Remove-Item -Recurse -Force $dstDocs
+    }
+    Copy-Item -Recurse -Force $srcDocs $dstDocs
+    Write-Host "  Installed Codex skills docs: docs/"
+  }
+
   Write-Host "Updated Codex skills directory: $skillsDst"
 }
 
@@ -854,7 +865,7 @@ function Uninstall-Native {
 
   # 3. Remove Claude skills
   $claudeSkillsDir = Join-Path $env:USERPROFILE ".claude\skills"
-  $ccbSkills = @("ask", "cping", "ping", "pend", "autonew", "mounted", "all-plan", "docs")
+  $ccbSkills = @("ask", "cping", "ping", "pend", "autonew", "continue", "mounted", "all-plan", "file-op", "review", "tp", "tr", "docs")
   if (Test-Path $claudeSkillsDir) {
     Write-Host "Removing CCB Claude skills..."
     foreach ($skill in $ccbSkills) {

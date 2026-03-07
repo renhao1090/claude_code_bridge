@@ -41,6 +41,8 @@ Extract from the `/all-plan` output:
 - **nonGoals**: what NOT to do
 - **steps**: ordered list of step titles
 - **acceptance criteria**: done conditions (finalDone)
+- **resolvedRoles**: effective roles used for this plan
+- **roleRuntime**: runtime status for optional roles (for example `inspiration=disabled` or `skipped_unavailable`)
 
 ### 3. User Confirmation
 
@@ -84,6 +86,18 @@ Call:
       "op": "autoflow_plan_init",
       "plan": {
         "taskName": "<Task Name>",
+        "meta": {
+          "roles": {
+            "designer": "<resolved designer>",
+            "inspiration": "<resolved inspiration or null>",
+            "reviewer": "<resolved reviewer or null>",
+            "executor": "<resolved executor>"
+          },
+          "roleRuntime": {
+            "inspiration": { "status": "<used|disabled|skipped_unavailable|skipped_not_needed>" },
+            "reviewer": { "status": "<used|disabled|skipped_unavailable>" }
+          }
+        },
         "objective": { "goal": "<goal>", "nonGoals": "<non-goals>", "doneWhen": "<one-line summary>" },
         "context": { "repoType": "<type>", "keyFiles": ["<path>"], "background": "<why>" },
         "constraints": ["<constraint>"],
@@ -123,4 +137,5 @@ Next: Use /tr to start execution
 1. **Collaborative Design**: Uses `/all-plan` for full collaborative planning flow
 2. **Coarse-grained**: Titles only, details in /tr
 3. **Recoverable**: Context enables continuity after /clear
-4. **Research-driven**: Use WebSearch and WebFetch to gather info on unfamiliar tech/APIs/best practices before finalizing the plan
+4. **Role Snapshot**: Freeze effective roles into `.ccb/state.json` so later `/tr` and `/review` stay consistent
+5. **Research-driven**: Use WebSearch and WebFetch to gather info on unfamiliar tech/APIs/best practices before finalizing the plan

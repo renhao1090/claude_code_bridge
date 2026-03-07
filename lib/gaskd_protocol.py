@@ -21,7 +21,7 @@ def wrap_gemini_prompt(message: str, req_id: str) -> str:
         f"{REQ_ID_PREFIX} {req_id}\n\n"
         f"{message}\n\n"
         "IMPORTANT — you MUST follow these rules:\n"
-        "1. Reply in English with an execution summary. Do not stay silent.\n"
+        "1. Reply in Simplified Chinese with an execution summary unless the user explicitly requested another language. Do not stay silent.\n"
         "2. Your FINAL line MUST be exactly (copy verbatim, no extra text):\n"
         f"   {DONE_PREFIX} {req_id}\n"
         "3. Do NOT omit, modify, or paraphrase the line above.\n"

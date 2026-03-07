@@ -31,17 +31,15 @@ Interpret `FileOpsRES`:
 
 ### 1.5 Resolve Roles Config
 
-Goal: support `reviewer` / `designer` routing.
+Goal: support stable `designer` / `reviewer` / `executor` routing across the whole task.
 
-Two-layer resolution:
+Five-layer resolution:
 
-1. **CLAUDE.md Role Assignment table** (primary): Read the Role Assignment table from CLAUDE.md context. The `reviewer` and `designer` roles map to providers.
-2. **`.autoflow/roles.json`** (override): If this file exists in the repo, and `enabled == true` and `schemaVersion == 1`, use its fields to override.
-
-Default roles:
-- `executor = "codex"`
-- `reviewer = "codex"`
-- `designer = ["claude", "codex"]`
+1. **`.ccb/state.json` task snapshot** (primary): If `meta.roles` exists, use it first.
+2. **`.autoflow/roles.session.json`**: Session-scoped runtime overrides written by `ccb` at startup.
+3. **`.autoflow/roles.json`**: Project or global fallback overrides.
+4. **Fallback role table**: Read the Role Assignment table from CLAUDE.md / AGENTS.md context.
+5. **Built-in defaults**: `designer="codex"`, `reviewer="gemini"`, `executor="codex"`
 
 Implementation detail: Claude must not read repo files directly; request reads via `/file-op` (`read_file`) and parse JSON locally.
 
@@ -65,14 +63,16 @@ Output JSON:
 }
 ```
 
-#### 2.2 Codex Independent Design (via `/ask codex`)
+#### 2.2 Designer Independent Design (via `/ask <designer>`, unless Claude is already the `designer`)
 
 ```
-/ask codex "Independent step design:
+/ask <designer> "Independent step design:
 Step: [title]
 Context: [objective, relevant files, dependencies]
 Return JSON only: { approach, doneConditions, risks, needsSplit, splitReason, proposedSubsteps }"
 ```
+
+If the resolved `designer` is Claude, skip the provider call and reuse Claude's local design as the designer pass.
 
 #### 2.3 Claude Merge (1-2 rounds, Claude leads)
 
@@ -142,6 +142,9 @@ Send the constructed FileOpsREQ via `/file-op`:
     - Review OpenCode results and validate against done conditions
     - If fixes are needed, guide OpenCode to iterate (respect `constraints.max_attempts`)
   - Codex returns the final FileOpsRES (JSON only) back to Claude.
+- If `executor == "codex+opencode"`:
+  - Codex handles non-mutating analysis locally.
+  - Codex delegates repo-changing work to OpenCode and returns the final FileOpsRES.
 
 ### 7. Handle FileOpsRES (Codex or OpenCode)
 

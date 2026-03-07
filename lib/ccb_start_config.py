@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 from typing import Optional, Tuple
 
+from autoflow_roles import normalize_roles
 from session_utils import legacy_project_config_dir, project_config_dir
 
 
@@ -17,6 +18,7 @@ DEFAULT_PROVIDERS = ["codex", "gemini", "opencode", "claude"]
 class StartConfig:
     data: dict
     path: Optional[Path] = None
+    errors: tuple[str, ...] = ()
 
 
 _ALLOWED_PROVIDERS = {"codex", "gemini", "opencode", "claude", "droid"}
@@ -59,7 +61,8 @@ def _normalize_providers(tokens: list[str]) -> tuple[list[str], bool]:
     return providers, cmd_enabled
 
 
-def _parse_config_obj(obj: object) -> dict:
+def _parse_config_obj(obj: object) -> tuple[dict, list[str]]:
+    errors: list[str] = []
     if isinstance(obj, dict):
         data = dict(obj)
         raw_providers = data.get("providers")
@@ -76,7 +79,14 @@ def _parse_config_obj(obj: object) -> dict:
             data["providers"] = providers
             if cmd_enabled and "cmd" not in data:
                 data["cmd"] = True
-        return data
+        if "roles" in data:
+            roles, role_errors = normalize_roles(data.get("roles"), source="ccb.config roles")
+            errors.extend(role_errors)
+            if roles:
+                data["roles"] = roles
+            else:
+                data.pop("roles", None)
+        return data, errors
 
     if isinstance(obj, list):
         tokens = [str(p) for p in obj if p is not None]
@@ -84,7 +94,7 @@ def _parse_config_obj(obj: object) -> dict:
         data: dict = {"providers": providers}
         if cmd_enabled:
             data["cmd"] = True
-        return data
+        return data, errors
 
     if isinstance(obj, str):
         tokens = _parse_tokens(obj)
@@ -92,18 +102,18 @@ def _parse_config_obj(obj: object) -> dict:
         data = {"providers": providers}
         if cmd_enabled:
             data["cmd"] = True
-        return data
+        return data, errors
 
-    return {}
+    return {}, errors
 
 
-def _read_config(path: Path) -> dict:
+def _read_config(path: Path) -> tuple[dict, tuple[str, ...]]:
     try:
         raw = path.read_text(encoding="utf-8-sig")
     except Exception:
-        return {}
+        return {}, ()
     if not raw.strip():
-        return {}
+        return {}, ()
     try:
         obj = json.loads(raw)
     except Exception:
@@ -114,8 +124,9 @@ def _read_config(path: Path) -> dict:
         data: dict = {"providers": providers}
         if cmd_enabled:
             data["cmd"] = True
-        return data
-    return _parse_config_obj(obj)
+        return data, ()
+    data, errors = _parse_config_obj(obj)
+    return data, tuple(errors)
 
 
 def _config_paths(work_dir: Path) -> Tuple[Path, Path, Path]:
@@ -128,12 +139,15 @@ def _config_paths(work_dir: Path) -> Tuple[Path, Path, Path]:
 def load_start_config(work_dir: Path) -> StartConfig:
     primary, legacy, global_path = _config_paths(work_dir)
     if primary.exists():
-        return StartConfig(data=_read_config(primary), path=primary)
+        data, errors = _read_config(primary)
+        return StartConfig(data=data, path=primary, errors=errors)
     if legacy.exists():
-        return StartConfig(data=_read_config(legacy), path=legacy)
+        data, errors = _read_config(legacy)
+        return StartConfig(data=data, path=legacy, errors=errors)
     if global_path.exists():
-        return StartConfig(data=_read_config(global_path), path=global_path)
-    return StartConfig(data={}, path=None)
+        data, errors = _read_config(global_path)
+        return StartConfig(data=data, path=global_path, errors=errors)
+    return StartConfig(data={}, path=None, errors=())
 
 
 def ensure_default_start_config(work_dir: Path) -> Tuple[Optional[Path], bool]:

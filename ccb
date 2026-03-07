@@ -26,8 +26,16 @@ from pathlib import Path
 
 script_dir = Path(__file__).resolve().parent
 sys.path.insert(0, str(script_dir / "lib"))
-from terminal import TmuxBackend, WeztermBackend, detect_terminal, is_wsl, get_shell_type, get_backend_for_session
+from terminal import TmuxBackend, WeztermBackend, detect_terminal, is_wsl, get_shell_type
 from compat import setup_windows_encoding
+from autoflow_roles import (
+    build_roles_payload,
+    merge_roles,
+    parse_cli_roles,
+    read_project_roles,
+    remove_session_roles,
+    write_session_roles,
+)
 from ccb_config import get_backend_env
 from ccb_start_config import DEFAULT_PROVIDERS, ensure_default_start_config, load_start_config
 from session_utils import (
@@ -38,7 +46,7 @@ from session_utils import (
     resolve_project_config_dir,
     safe_write_session,
 )
-from pane_registry import upsert_registry, load_registry_by_project_id
+from pane_registry import upsert_registry
 from project_id import compute_ccb_project_id
 from providers import CASK_CLIENT_SPEC, GASK_CLIENT_SPEC, OASK_CLIENT_SPEC, LASK_CLIENT_SPEC, DASK_CLIENT_SPEC
 from process_lock import ProviderLock
@@ -52,9 +60,9 @@ backend_env = get_backend_env()
 if backend_env and not os.environ.get("CCB_BACKEND_ENV"):
     os.environ["CCB_BACKEND_ENV"] = backend_env
 
-VERSION = "5.2.8"
-GIT_COMMIT = "c539e79"
-GIT_DATE = "2026-02-25"
+VERSION = "5.2.4"
+GIT_COMMIT = "a7c1ebc"
+GIT_DATE = "2026-03-04"
 
 _WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:([/\\\\]|$)")
 _MNT_DRIVE_RE = re.compile(r"^/mnt/([A-Za-z])/(.*)$")
@@ -604,14 +612,6 @@ class AILauncher:
             env["CCB_RUN_DIR"] = os.environ["CCB_RUN_DIR"]
         return env
 
-    def _provider_env_overrides(self, provider: str) -> dict:
-        """Managed env + explicit caller marker for the pane/provider process."""
-        env = self._managed_env_overrides()
-        prov = (provider or "").strip().lower()
-        if prov in {"claude", "codex", "gemini", "opencode", "droid", "email", "manual"}:
-            env["CCB_CALLER"] = prov
-        return env
-
     def _project_config_dir(self) -> Path:
         return resolve_project_config_dir(self.project_root)
 
@@ -757,13 +757,13 @@ class AILauncher:
     def _maybe_start_caskd(self) -> None:
         self._maybe_start_provider_daemon("codex")
 
-    def _maybe_start_unified_askd(self, *, quiet: bool = False) -> None:
+    def _maybe_start_unified_askd(self) -> None:
         """Start unified askd daemon (provider-agnostic)."""
         # Try to start for any enabled provider that uses askd (including claude)
         for provider in ["codex", "gemini", "opencode", "droid", "claude"]:
             if provider in [p.lower() for p in self.providers]:
                 # Try to start and check if successful
-                self._maybe_start_provider_daemon(provider, quiet=quiet)
+                self._maybe_start_provider_daemon(provider)
                 # Verify daemon actually started by pinging
                 try:
                     from askd_runtime import state_file_path
@@ -775,7 +775,7 @@ class AILauncher:
                     pass
                 # If not successful, continue to next provider
 
-    def _maybe_start_provider_daemon(self, provider: str, *, quiet: bool = False) -> None:
+    def _maybe_start_provider_daemon(self, provider: str) -> None:
         def _bool_from_env(name: str):
             raw = os.environ.get(name)
             if raw is None or raw == "":
@@ -786,11 +786,6 @@ class AILauncher:
             if v in {"1", "true", "yes", "on"}:
                 return True
             return None
-
-        def _emit(msg: str, *, err: bool = False) -> None:
-            if quiet and not _env_bool("CCB_DEBUG", False):
-                return
-            print(msg, file=sys.stderr if err else sys.stdout)
 
         provider = (provider or "").strip().lower()
         specs = {
@@ -821,7 +816,7 @@ class AILauncher:
             read_state = getattr(daemon_module, "read_state", None)
             shutdown_daemon_fn = getattr(daemon_module, "shutdown_daemon", None)
         except Exception as exc:
-            _emit(f"⚠️ Failed to import {spec.daemon_module}: {exc}")
+            print(f"⚠️ Failed to import {spec.daemon_module}: {exc}")
             return
 
         def _owned_by_ccb(state: dict | None) -> bool:
@@ -867,9 +862,9 @@ class AILauncher:
                     if force_rebind or not foreign_parent_alive:
                         # Safe to rebind: either forced or foreign parent is dead/stale
                         if force_rebind:
-                            _emit(f"⚠️ CCB_FORCE_REBIND=1 set, forcing askd rebind despite live parent (PID {foreign_parent_pid})...")
+                            print(f"⚠️ CCB_FORCE_REBIND=1 set, forcing askd rebind despite live parent (PID {foreign_parent_pid})...")
                         else:
-                            _emit(f"⚠️ askd owned by dead parent (PID {foreign_parent_pid}), restarting to bind lifecycle...")
+                            print(f"⚠️ askd owned by dead parent (PID {foreign_parent_pid}), restarting to bind lifecycle...")
                         if callable(shutdown_daemon_fn):
                             try:
                                 shutdown_daemon_fn(timeout_s=1.0, state_file=state_file)
@@ -877,14 +872,14 @@ class AILauncher:
                                 pass
                     else:
                         # Foreign parent is still alive, don't force rebind
-                        _emit(f"⚠️ askd owned by live parent (PID {foreign_parent_pid}), skipping rebind to avoid disruption")
-                        _emit(f"   Set CCB_FORCE_REBIND=1 to override this safety check")
+                        print(f"⚠️ askd owned by live parent (PID {foreign_parent_pid}), skipping rebind to avoid disruption")
+                        print(f"   Set CCB_FORCE_REBIND=1 to override this safety check")
                         host = st.get("host") if isinstance(st, dict) else None
                         port = st.get("port") if isinstance(st, dict) else None
                         if host and port:
-                            _emit(f"✅ {spec.daemon_bin_name} already running at {host}:{port}")
+                            print(f"✅ {spec.daemon_bin_name} already running at {host}:{port}")
                         else:
-                            _emit(f"✅ {spec.daemon_bin_name} already running")
+                            print(f"✅ {spec.daemon_bin_name} already running")
                         return
                     deadline = time.time() + 2.0
                     while time.time() < deadline:
@@ -892,34 +887,34 @@ class AILauncher:
                             break
                         time.sleep(0.1)
                     if ping_daemon(timeout_s=0.2, state_file=state_file):
-                        _emit("⚠️ askd restart skipped: existing daemon still running")
+                        print("⚠️ askd restart skipped: existing daemon still running")
                         host = st.get("host") if isinstance(st, dict) else None
                         port = st.get("port") if isinstance(st, dict) else None
                         if host and port:
-                            _emit(f"✅ {spec.daemon_bin_name} already running at {host}:{port}")
+                            print(f"✅ {spec.daemon_bin_name} already running at {host}:{port}")
                         else:
-                            _emit(f"✅ {spec.daemon_bin_name} already running")
+                            print(f"✅ {spec.daemon_bin_name} already running")
                         return
                 else:
                     host = st.get("host") if isinstance(st, dict) else None
                     port = st.get("port") if isinstance(st, dict) else None
                     if host and port:
-                        _emit(f"✅ {spec.daemon_bin_name} already running at {host}:{port}")
+                        print(f"✅ {spec.daemon_bin_name} already running at {host}:{port}")
                     else:
-                        _emit(f"✅ {spec.daemon_bin_name} already running")
+                        print(f"✅ {spec.daemon_bin_name} already running")
                     return
             else:
                 host = st.get("host") if isinstance(st, dict) else None
                 port = st.get("port") if isinstance(st, dict) else None
                 if host and port:
-                    _emit(f"✅ {spec.daemon_bin_name} already running at {host}:{port}")
+                    print(f"✅ {spec.daemon_bin_name} already running at {host}:{port}")
                 else:
-                    _emit(f"✅ {spec.daemon_bin_name} already running")
+                    print(f"✅ {spec.daemon_bin_name} already running")
                 return
 
         daemon_script = self.script_dir / "bin" / spec.daemon_bin_name
         if not daemon_script.exists():
-            _emit(f"⚠️ {spec.daemon_bin_name} not found (bin/{spec.daemon_bin_name}). Reinstall or update your checkout.")
+            print(f"⚠️ {spec.daemon_bin_name} not found (bin/{spec.daemon_bin_name}). Reinstall or update your checkout.")
             return
 
         kwargs = {
@@ -942,7 +937,7 @@ class AILauncher:
                 with self._daemon_proc_lock:
                     self._daemon_proc = proc
         except Exception as exc:
-            _emit(f"⚠️ Failed to start {spec.daemon_bin_name}: {exc}")
+            print(f"⚠️ Failed to start {spec.daemon_bin_name}: {exc}")
             return
 
         deadline = time.time() + 2.0
@@ -952,12 +947,12 @@ class AILauncher:
                 host = st.get("host") if isinstance(st, dict) else None
                 port = st.get("port") if isinstance(st, dict) else None
                 if host and port:
-                    _emit(f"✅ {spec.daemon_bin_name} started at {host}:{port}")
+                    print(f"✅ {spec.daemon_bin_name} started at {host}:{port}")
                 else:
-                    _emit(f"✅ {spec.daemon_bin_name} started")
+                    print(f"✅ {spec.daemon_bin_name} started")
                 return
             time.sleep(0.1)
-        _emit(f"⚠️ {spec.daemon_bin_name} start requested, but daemon not reachable yet")
+        print(f"⚠️ {spec.daemon_bin_name} start requested, but daemon not reachable yet")
 
     def _start_daemon_watchdog(self) -> None:
         """Start watchdog thread to monitor askd daemon health."""
@@ -984,12 +979,6 @@ class AILauncher:
         from askd_runtime import state_file_path
         from askd.daemon import ping_daemon, read_state
 
-        verbose_watchdog = _env_bool("CCB_WATCHDOG_VERBOSE", False) or _env_bool("CCB_DEBUG", False)
-
-        def _wd_log(msg: str) -> None:
-            if verbose_watchdog:
-                print(msg, file=sys.stderr)
-
         # Validate and clamp check interval
         try:
             check_interval = float(os.environ.get("CCB_WATCHDOG_INTERVAL_S", "10"))
@@ -1013,7 +1002,7 @@ class AILauncher:
                         exit_code = self._daemon_proc.poll()
                         if exit_code is not None:
                             # Daemon process has exited
-                            _wd_log(f"⚠️ askd daemon process exited with code {exit_code}")
+                            print(f"⚠️ askd daemon process exited with code {exit_code}", file=sys.stderr)
                             self._daemon_proc = None
                             # Will be restarted by health check below
 
@@ -1023,8 +1012,8 @@ class AILauncher:
                     consecutive_failures += 1
                     if consecutive_failures >= max_failures:
                         # Daemon is unhealthy, try to restart
-                        _wd_log(f"⚠️ askd daemon unhealthy (failed {consecutive_failures} checks), attempting restart...")
-                        self._maybe_start_unified_askd(quiet=not verbose_watchdog)
+                        print(f"⚠️ askd daemon unhealthy (failed {consecutive_failures} checks), attempting restart...", file=sys.stderr)
+                        self._maybe_start_unified_askd()
                         consecutive_failures = 0
                 else:
                     # Daemon is healthy, verify ownership
@@ -1034,7 +1023,7 @@ class AILauncher:
                         managed = bool(state.get("managed"))
                         if managed and parent_pid != self.ccb_pid:
                             ownership_mismatch_count += 1
-                            _wd_log(f"⚠️ askd daemon ownership mismatch (parent_pid={parent_pid}, expected={self.ccb_pid}, count={ownership_mismatch_count})")
+                            print(f"⚠️ askd daemon ownership mismatch (parent_pid={parent_pid}, expected={self.ccb_pid}, count={ownership_mismatch_count})", file=sys.stderr)
                             if ownership_mismatch_count >= max_ownership_mismatches:
                                 # Check if forced rebind is enabled (case-insensitive)
                                 force_rebind = _env_bool("CCB_FORCE_REBIND", False)
@@ -1051,21 +1040,21 @@ class AILauncher:
                                 if force_rebind or not foreign_parent_alive:
                                     # Safe to rebind: either forced or foreign parent is dead/stale
                                     if force_rebind:
-                                        _wd_log(f"⚠️ CCB_FORCE_REBIND=1 set, forcing rebind despite live parent (PID {parent_pid})...")
+                                        print(f"⚠️ CCB_FORCE_REBIND=1 set, forcing rebind despite live parent (PID {parent_pid})...", file=sys.stderr)
                                     else:
-                                        _wd_log(f"⚠️ Foreign parent (PID {parent_pid}) is dead, attempting to rebind daemon...")
+                                        print(f"⚠️ Foreign parent (PID {parent_pid}) is dead, attempting to rebind daemon...", file=sys.stderr)
                                     try:
                                         from askd_rpc import shutdown_daemon
                                         shutdown_daemon("ask", timeout_s=2.0, state_file=state_file)
                                         time.sleep(1.0)  # Wait for shutdown
                                     except Exception:
                                         pass
-                                    self._maybe_start_unified_askd(quiet=not verbose_watchdog)
+                                    self._maybe_start_unified_askd()
                                     ownership_mismatch_count = 0
                                 else:
                                     # Foreign parent is still alive, don't force rebind
-                                    _wd_log(f"⚠️ Foreign parent (PID {parent_pid}) is still alive, skipping forced rebind to avoid disruption")
-                                    _wd_log(f"   Set CCB_FORCE_REBIND=1 to override this safety check")
+                                    print(f"⚠️ Foreign parent (PID {parent_pid}) is still alive, skipping forced rebind to avoid disruption", file=sys.stderr)
+                                    print(f"   Set CCB_FORCE_REBIND=1 to override this safety check", file=sys.stderr)
                                     ownership_mismatch_count = 0  # Reset to avoid repeated warnings
                         else:
                             ownership_mismatch_count = 0  # Reset on correct ownership
@@ -1255,7 +1244,7 @@ class AILauncher:
 
         pane_title_marker = f"CCB-{provider.capitalize()}"
         title_cmd = _build_pane_title_cmd(pane_title_marker)
-        env_overrides = self._provider_env_overrides(provider)
+        env_overrides = self._managed_env_overrides()
         full_cmd = title_cmd + self._build_env_prefix(env_overrides) + _build_export_path_cmd(self.script_dir / "bin") + start_cmd
         backend = WeztermBackend()
         pane_id = backend.create_pane(full_cmd, str(Path.cwd()), direction=use_direction, percent=50, parent_pane=use_parent)
@@ -1353,27 +1342,6 @@ class AILauncher:
 
     def _claude_session_file(self) -> Path:
         return self._project_session_file(".claude-session")
-
-    def _backfill_claude_session_work_dir_fields(self) -> None:
-        path = self._claude_session_file()
-        if not path.exists():
-            return
-        data = self._read_json_file(path)
-        if not isinstance(data, dict) or not data:
-            return
-        changed = False
-        work_dir = str(self.project_root)
-        work_dir_norm = _normalize_path_for_match(work_dir)
-        if not str(data.get("work_dir") or "").strip():
-            data["work_dir"] = work_dir
-            changed = True
-        if not str(data.get("work_dir_norm") or "").strip():
-            data["work_dir_norm"] = work_dir_norm
-            changed = True
-        if not changed:
-            return
-        payload = json.dumps(data, ensure_ascii=False, indent=2)
-        safe_write_session(path, payload)
 
     def _read_local_claude_session_id(self) -> str | None:
         data = self._read_json_file(self._claude_session_file())
@@ -2108,7 +2076,7 @@ class AILauncher:
         if not output_fifo.exists():
             os.mkfifo(output_fifo, 0o644)
 
-        env_overrides = self._provider_env_overrides("codex")
+        env_overrides = self._managed_env_overrides()
         start_cmd = self._build_env_prefix(env_overrides) + _build_export_path_cmd(self.script_dir / "bin") + self._build_codex_start_cmd()
         pane_title_marker = "CCB-Codex"
 
@@ -2199,7 +2167,7 @@ class AILauncher:
         runtime = self.runtime_dir / "gemini"
         runtime.mkdir(parents=True, exist_ok=True)
 
-        env_overrides = self._provider_env_overrides("gemini")
+        env_overrides = self._managed_env_overrides()
         start_cmd = self._build_env_prefix(env_overrides) + _build_export_path_cmd(self.script_dir / "bin") + self._build_gemini_start_cmd()
         pane_title_marker = "CCB-Gemini"
 
@@ -2250,7 +2218,7 @@ class AILauncher:
         runtime = self.runtime_dir / "opencode"
         runtime.mkdir(parents=True, exist_ok=True)
 
-        env_overrides = self._provider_env_overrides("opencode")
+        env_overrides = self._managed_env_overrides()
         start_cmd = self._build_env_prefix(env_overrides) + _build_export_path_cmd(self.script_dir / "bin") + self._build_opencode_start_cmd()
         pane_title_marker = "CCB-OpenCode"
 
@@ -2304,7 +2272,7 @@ class AILauncher:
         runtime = self.runtime_dir / "droid"
         runtime.mkdir(parents=True, exist_ok=True)
 
-        env_overrides = self._provider_env_overrides("droid")
+        env_overrides = self._managed_env_overrides()
         start_cmd = self._build_env_prefix(env_overrides) + _build_export_path_cmd(self.script_dir / "bin") + self._build_droid_start_cmd()
         pane_title_marker = "CCB-Droid"
 
@@ -2360,7 +2328,7 @@ class AILauncher:
         start_cmd = (cmd_settings.get("start_cmd") or "").strip() or self._default_cmd_start_cmd()
         full_cmd = (
             _build_pane_title_cmd(title)
-            + self._build_env_prefix(self._provider_env_overrides("codex"))
+            + self._build_env_prefix(self._managed_env_overrides())
             + _build_export_path_cmd(self.script_dir / "bin")
             + _build_cd_cmd(Path.cwd())
             + start_cmd
@@ -2414,7 +2382,7 @@ class AILauncher:
         title_cmd = _build_pane_title_cmd(pane_title_marker) if self.terminal_type == "wezterm" else ""
         start_cmd = (
             title_cmd
-            + self._build_env_prefix(self._provider_env_overrides("codex"))
+            + self._build_env_prefix(self._managed_env_overrides())
             + _build_export_path_cmd(self.script_dir / "bin")
             + self._build_codex_start_cmd()
         )
@@ -2461,7 +2429,7 @@ class AILauncher:
         # 因而会触发 [WinError 2] 找不到可执行文件。这里改为通过 shell 执行以确保可启动。
         if os.name == "nt":
             env = self._with_bin_path_env()
-            env.update(self._provider_env_overrides("codex"))
+            env.update(self._managed_env_overrides())
             env["CODEX_SESSION_ID"] = self.session_id
             env["CODEX_RUNTIME_DIR"] = str(runtime)
             env["CODEX_INPUT_FIFO"] = str(input_fifo)
@@ -2475,7 +2443,7 @@ class AILauncher:
 
         cmd_parts = shlex.split(self._build_codex_start_cmd())
         env = self._with_bin_path_env()
-        env.update(self._provider_env_overrides("codex"))
+        env.update(self._managed_env_overrides())
         env["CODEX_SESSION_ID"] = self.session_id
         env["CODEX_RUNTIME_DIR"] = str(runtime)
         env["CODEX_INPUT_FIFO"] = str(input_fifo)
@@ -2521,7 +2489,7 @@ class AILauncher:
         title_cmd = _build_pane_title_cmd(pane_title_marker) if self.terminal_type == "wezterm" else ""
         start_cmd = (
             title_cmd
-            + self._build_env_prefix(self._provider_env_overrides("gemini"))
+            + self._build_env_prefix(self._managed_env_overrides())
             + _build_export_path_cmd(self.script_dir / "bin")
             + self._build_gemini_start_cmd()
         )
@@ -2554,12 +2522,11 @@ class AILauncher:
                 pass
 
         title_cmd = _build_pane_title_cmd(pane_title_marker) if self.terminal_type == "wezterm" else ""
-        opencode_cmd = self._build_opencode_start_cmd()
         start_cmd = (
             title_cmd
-            + self._build_env_prefix(self._provider_env_overrides("opencode"))
+            + self._build_env_prefix(self._managed_env_overrides())
             + _build_export_path_cmd(self.script_dir / "bin")
-            + opencode_cmd
+            + self._build_opencode_start_cmd()
         )
         self._write_opencode_session(
             runtime,
@@ -2568,31 +2535,6 @@ class AILauncher:
             pane_title_marker=pane_title_marker,
             start_cmd=start_cmd,
         )
-
-        # tmux path: run OpenCode directly (without shell -lc) to avoid shell startup side-effects
-        # that can make the TUI appear to hang before rendering.
-        if self.terminal_type == "tmux" and os.name != "nt":
-            env = self._with_bin_path_env()
-            env.update(self._provider_env_overrides("opencode"))
-            env["OPENCODE_SESSION_ID"] = self.session_id
-            env["OPENCODE_RUNTIME_DIR"] = str(runtime)
-            env["OPENCODE_TERMINAL"] = self.terminal_type
-            env["OPENCODE_TMUX_SESSION"] = pane_id
-            try:
-                cmd_parts = shlex.split(opencode_cmd)
-                if not cmd_parts:
-                    print("❌ Empty OpenCode start command", file=sys.stderr)
-                    return 1
-                # Single-provider `ccb opencode`: fully hand over the pane process to OpenCode.
-                # This mirrors manual `opencode` startup and avoids a long-lived Python parent.
-                exec_raw = (os.environ.get("CCB_OPENCODE_EXEC") or "").strip().lower()
-                use_exec = (exec_raw not in {"0", "false", "no", "off"}) and (len(self.providers) == 1)
-                if use_exec:
-                    os.execvpe(cmd_parts[0], cmd_parts, env)
-                return subprocess.run(cmd_parts, env=env, cwd=str(Path.cwd())).returncode
-            except Exception as exc:
-                print(f"❌ Failed to start OpenCode: {exc}", file=sys.stderr)
-                return 1
 
         return self._run_shell_command(start_cmd, cwd=str(Path.cwd()))
 
@@ -2617,7 +2559,7 @@ class AILauncher:
         title_cmd = _build_pane_title_cmd(pane_title_marker) if self.terminal_type == "wezterm" else ""
         start_cmd = (
             title_cmd
-            + self._build_env_prefix(self._provider_env_overrides("droid"))
+            + self._build_env_prefix(self._managed_env_overrides())
             + _build_export_path_cmd(self.script_dir / "bin")
             + self._build_droid_start_cmd()
         )
@@ -3021,7 +2963,7 @@ class AILauncher:
 
     def _claude_env_overrides(self) -> dict:
         env: dict[str, str] = {}
-        env.update(self._provider_env_overrides("claude"))
+        env.update(self._managed_env_overrides())
         if "codex" in self.providers:
             runtime = self.runtime_dir / "codex"
             env["CODEX_SESSION_ID"] = self.session_id
@@ -3341,8 +3283,6 @@ class AILauncher:
         if not self._require_project_config_dir():
             return 2
 
-        self._backfill_claude_session_work_dir_fields()
-
         if not self.providers:
             print("❌ No providers configured. Define providers in ccb.config or pass them on the command line.", file=sys.stderr)
             return 2
@@ -3612,31 +3552,6 @@ def cmd_start(args):
             print(f"❌ Failed to create {cfg}: {exc}", file=sys.stderr)
             return 2
 
-    # Parse explicit provider args early so lock-collision path can reuse an existing pane.
-    requested_providers, _requested_cmd_enabled = _parse_providers_with_cmd(args.providers or [])
-
-    def _existing_provider_pane_for_project(project_work_dir: Path, provider: str) -> tuple[dict | None, str]:
-        prov = (provider or "").strip().lower()
-        if not prov:
-            return None, ""
-        try:
-            project_id = compute_ccb_project_id(project_work_dir)
-        except Exception:
-            return None, ""
-        if not project_id:
-            return None, ""
-        record = load_registry_by_project_id(project_id, prov)
-        if not isinstance(record, dict):
-            return None, ""
-        providers_map = record.get("providers")
-        if not isinstance(providers_map, dict):
-            return record, ""
-        entry = providers_map.get(prov)
-        if not isinstance(entry, dict):
-            return record, ""
-        pane_id = str(entry.get("pane_id") or "").strip()
-        return record, pane_id
-
     # Enforce single ccb instance per directory.
     lock_cwd = str(Path.cwd().resolve())
     ccb_lock = ProviderLock("ccb", timeout=0.1, cwd=lock_cwd)
@@ -3647,37 +3562,24 @@ def cmd_start(args):
         except Exception:
             pid = ""
         pid_msg = f" (pid {pid})" if pid else ""
-
-        # Fast-path: if user requests a single provider, try activating its existing pane
-        # in the already-running instance instead of hard failing.
-        focus_provider = requested_providers[0] if len(requested_providers) == 1 else ""
-        if focus_provider:
-            record, pane_id = _existing_provider_pane_for_project(work_dir, focus_provider)
-            if record and pane_id:
-                try:
-                    backend = get_backend_for_session(record)
-                    if backend and backend.is_alive(pane_id):
-                        if os.environ.get("TMUX") or sys.stdin.isatty():
-                            backend.activate(pane_id)
-                        print(
-                            f"ℹ️ Reusing existing ccb instance for this directory{pid_msg}; "
-                            f"activated {focus_provider} pane {pane_id}.",
-                            file=sys.stderr,
-                        )
-                        return 0
-                except Exception:
-                    pass
-
         print(f"❌ Another ccb instance is already running for this directory{pid_msg}.", file=sys.stderr)
         print("💡 Only one ccb instance is allowed per directory.", file=sys.stderr)
-        if focus_provider:
-            print(f"💡 Try switching to the existing {focus_provider} pane in that ccb session.", file=sys.stderr)
         return 2
     atexit.register(ccb_lock.release)
 
-    providers, cmd_enabled = requested_providers, _requested_cmd_enabled
+    providers, cmd_enabled = _parse_providers_with_cmd(args.providers or [])
     config = load_start_config(work_dir)
     config_data = config.data if isinstance(config.data, dict) else {}
+    if config.errors:
+        for message in config.errors:
+            print(f"❌ {message}", file=sys.stderr)
+        return 2
+
+    cli_roles, cli_role_errors = parse_cli_roles(getattr(args, "role", []) or [])
+    if cli_role_errors:
+        for message in cli_role_errors:
+            print(f"❌ {message}", file=sys.stderr)
+        return 2
 
     if not providers:
         raw_providers = config_data.get("providers")
@@ -3701,6 +3603,13 @@ def cmd_start(args):
     resume = bool(args.resume or flags.get("resume") or flags.get("restore") or flags.get("auto_resume"))
     auto = bool(args.auto or flags.get("auto") or flags.get("auto_mode"))
     cmd_config = config_data.get("cmd") if isinstance(config_data, dict) else None
+    config_roles = config_data.get("roles") if isinstance(config_data.get("roles"), dict) else {}
+    project_roles = read_project_roles(work_dir)
+    resolved_roles, role_sources = merge_roles(
+        project_roles=project_roles,
+        config_roles=config_roles,
+        cli_roles=cli_roles,
+    )
     if cmd_enabled:
         if isinstance(cmd_config, dict):
             cmd_config = dict(cmd_config)
@@ -3714,7 +3623,22 @@ def cmd_start(args):
         auto=auto,
         cmd_config=cmd_config,
     )
-    return launcher.run_up()
+    role_bits: list[str] = []
+    for role_name in ("designer", "inspiration", "reviewer", "executor"):
+        value = resolved_roles.get(role_name)
+        role_bits.append(f"{role_name}={value if value is not None else 'off'}")
+    session_roles_payload = build_roles_payload(
+        resolved_roles,
+        sources=role_sources,
+        cwd=work_dir,
+        started_providers=providers,
+        label=" ".join(role_bits),
+    )
+    write_session_roles(work_dir, session_roles_payload)
+    try:
+        return launcher.run_up()
+    finally:
+        remove_session_roles(work_dir)
 
 
 def _find_all_zombie_sessions() -> list[dict]:
@@ -4886,6 +4810,12 @@ def main():
         "providers",
         nargs="*",
         help="Backends to start (space or comma separated): codex, gemini, opencode, claude, droid (add cmd for a shell pane)",
+    )
+    start_parser.add_argument(
+        "--role",
+        action="append",
+        default=[],
+        help="Set runtime role mapping as ROLE=VALUE (repeatable). Roles: designer, inspiration, reviewer, executor.",
     )
     start_parser.add_argument("-r", "--resume", "--restore", action="store_true", help="Resume context")
     start_parser.add_argument("-a", "--auto", action="store_true", help="Full auto permission mode")

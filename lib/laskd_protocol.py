@@ -41,10 +41,10 @@ def _env_bool(name: str, default: bool = True) -> bool:
 def _language_hint() -> str:
     lang = (os.environ.get("CCB_REPLY_LANG") or os.environ.get("CCB_LANG") or "").strip().lower()
     if lang in {"zh", "cn", "chinese"}:
-        return "Reply in Chinese."
+        return "Reply in Simplified Chinese unless the user explicitly requested another language."
     if lang in {"en", "english"}:
         return "Reply in English."
-    return ""
+    return "Reply in Simplified Chinese unless the user explicitly requested another language."
 
 
 def _load_claude_skills() -> str:

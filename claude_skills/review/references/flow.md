@@ -20,12 +20,13 @@ Dual review by Claude (initial assessment) and a configurable cross-review provi
 
 ### 0. Resolve Cross-Review Provider
 
-Resolve the `reviewer` role using a two-layer lookup:
+Resolve the `reviewer` role using a five-layer lookup:
 
-1. **CLAUDE.md Role Assignment table** (primary): Read the Role Assignment table in CLAUDE.md. The `reviewer` role maps to a provider (e.g., `codex`, `gemini`).
-2. **`.autoflow/roles.json`** (override): If this file exists in the repo, and `enabled == true` and `schemaVersion == 1`, use its `reviewer` field to override.
-
-Default: `codex`
+1. **`.ccb/state.json` task snapshot** (primary): If `meta.roles.reviewer` exists, use it first.
+2. **`.autoflow/roles.session.json`**: Session-scoped runtime overrides written by `ccb` at startup.
+3. **`.autoflow/roles.json`**: Project or global fallback overrides.
+4. **Fallback role table**: Read the Role Assignment table in CLAUDE.md / AGENTS.md.
+5. **Built-in default**: `gemini`
 
 Implementation detail: Claude must not read repo files directly; request file reads via `/file-op` (`read_file`) and parse the JSON response.
 
@@ -43,6 +44,8 @@ Preliminary verdict: **PASS** / **FIX** / **UNCERTAIN**
 If provider is:
 - `codex` → use `/ask codex`
 - `gemini` → use `/ask gemini`
+- `claude` → skip cross-review if Claude is already the current coordinator; otherwise use the Claude-equivalent cross-review route available in the current host
+- `droid` / `opencode` → use `/ask <provider>` if mounted; otherwise skip with reason `provider_unavailable`
 
 ```
 /ask <provider> "Cross-review:
@@ -69,6 +72,7 @@ Return JSON only."
 | PASS | FIX | → FIX (Claude decides) |
 | FIX | PASS | → FIX (merge items) |
 | FIX | FIX | → FIX (merge items) |
+| * | skipped | → Claude decides and records downgrade reason |
 | UNCERTAIN | * | → Claude makes final call |
 
 ## Output Schema
@@ -86,6 +90,8 @@ Return JSON only."
   "crossAssessment": {
     "verdict": "PASS|FIX",
     "agreedWithClaude": true,
+    "skipped": false,
+    "skipReason": null,
     "missedIssues": ["<issue>"],
     "fixItems": ["<item>"]
   },

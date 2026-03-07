@@ -63,7 +63,8 @@ def wrap_codex_prompt(message: str, req_id: str) -> str:
         f"{message}\n\n"
         "IMPORTANT:\n"
         "- Reply normally.\n"
-        "- Reply normally, in English.\n"
+        # Keep the transport-level default aligned with repo policy unless a prompt explicitly overrides it.
+        "- Reply normally, in Simplified Chinese unless the user explicitly requested another language.\n"
         "- End your reply with this exact final line (verbatim, on its own line):\n"
         f"{DONE_PREFIX} {req_id}\n"
     )

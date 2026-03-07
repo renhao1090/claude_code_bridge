@@ -803,6 +803,18 @@ install_codex_skills() {
 
     echo "  Updated Codex skill: $skill_name"
   done
+
+  if [[ -d "$skills_src/docs" ]]; then
+    rm -rf "$skills_dst/docs"
+    cp -r "$skills_src/docs" "$skills_dst/docs"
+    echo "  Installed Codex skills docs: docs/"
+  fi
+
+  local autoloop_sh="$skills_dst/tr/scripts/autoloop.sh"
+  local autoloop_py="$skills_dst/tr/scripts/autoloop.py"
+  [[ -f "$autoloop_sh" ]] && chmod +x "$autoloop_sh"
+  [[ -f "$autoloop_py" ]] && chmod +x "$autoloop_py"
+
   echo "Updated Codex skills directory: $skills_dst"
 }
 
@@ -1682,7 +1694,7 @@ uninstall_claude_skills() {
 
 uninstall_codex_skills() {
   local skills_dst="${CODEX_HOME:-$HOME/.codex}/skills"
-  local ccb_skills="ask ping pend autonew mounted all-plan file-op"
+  local ccb_skills="ask ping pend autonew mounted all-plan file-op review tp tr docs"
 
   if [[ ! -d "$skills_dst" ]]; then
     return

@@ -4,7 +4,7 @@ i18n - Internationalization support for CCB
 Language detection priority:
 1. CCB_LANG environment variable (zh/en/auto)
 2. System locale (LANG/LC_ALL/LC_MESSAGES)
-3. Default to English
+3. Default to Chinese
 """
 
 import os
@@ -172,7 +172,7 @@ def detect_language() -> str:
     Priority:
     1. CCB_LANG environment variable (zh/en/auto)
     2. System locale
-    3. Default to English
+    3. Default to Chinese
     """
     ccb_lang = os.environ.get("CCB_LANG", "auto").lower()
 
@@ -194,7 +194,7 @@ def detect_language() -> str:
     except Exception:
         pass
 
-    return "en"
+    return "zh"
 
 
 def get_lang() -> str:

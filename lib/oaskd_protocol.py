@@ -17,7 +17,8 @@ def wrap_opencode_prompt(message: str, req_id: str) -> str:
         f"{REQ_ID_PREFIX} {req_id}\n\n"
         f"{message}\n\n"
         "IMPORTANT:\n"
-        "- Reply normally, in English.\n"
+        # Match Codex-side language defaults so delegated work does not unexpectedly switch languages.
+        "- Reply normally, in Simplified Chinese unless the user explicitly requested another language.\n"
         "- End your reply with this exact final line (verbatim, on its own line):\n"
         f"{DONE_PREFIX} {req_id}\n"
     )

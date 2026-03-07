@@ -360,7 +360,6 @@ ccb -a codex gemini opencode  # 自动权限模式，启动多个
 ccb -a -r codex gemini opencode claude  # 自动 + 恢复（四个全开）
 
 tmux 提示：CCB 的 tmux 状态栏/窗格标题主题只会在 CCB 运行期间启用。
-tmux 提示：在 tmux 内可以按 `Ctrl+b` 然后按 `Space` 来切换布局；可以连续按，多次循环切换不同布局。
 
 布局规则：当前 pane 对应 providers 列表的最后一个。额外 pane 顺序为 `[cmd?, providers 反序]`；第一个额外 pane 在右上，其后先填满左列（从上到下），再填右列（从上到下）。例：4 个 pane 左2右2，5 个 pane 左2右3。
 提示：`ccb up` 已移除，请使用 `ccb ...` 或配置 `ccb.config`。
@@ -606,6 +605,9 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile
 - `/ask <provider> <message>` - 请求技能（默认后台；Codex 托管环境前台）
 - `/cping <provider>` - 连通性测试技能
 - `/pend <provider>` - 查看回复技能
+- `/review <step|task>` - Codex + 交叉审查模型的双重审查技能
+- `/tp <requirement>` - 为 AutoFlow 创建 `.ccb/` 任务计划产物
+- `/tr` - 执行当前 AutoFlow 步骤并推进任务状态
 
 ### 跨平台支持
 - **Linux/macOS/WSL**: 使用 `tmux` 作为终端后端
