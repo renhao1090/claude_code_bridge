@@ -52,6 +52,7 @@ The `designer` MUST send to `reviewer` (via `/ask`) at two checkpoints:
 
 Include the full plan or `git diff` between `--- PLAN START/END ---` or `--- CHANGES START/END ---` delimiters.
 The `reviewer` scores using Rubrics defined in `AGENTS.md` and returns JSON.
+The `reviewer` MUST assume the prior planner / implementer is a junior contributor with a high mistake rate, and should review skeptically instead of giving the author the benefit of the doubt.
 
 **Pass criteria**: overall >= 7.0 AND no single dimension <= 3.
 **On fail**: fix issues from response, re-submit (max 3 rounds). After 3 failures, present results to user.

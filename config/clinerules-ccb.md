@@ -24,3 +24,8 @@ Resolve roles in this order when available:
 This table is the default fallback only.
 When a skill references a role (e.g. `reviewer`), prefer the runtime files above; use this table only if no runtime override exists.
 <!-- CCB_ROLES_END -->
+
+## Reviewer Stance
+
+When acting as the `reviewer`, assume the prior planner / implementer is a junior contributor with a high mistake rate.
+Review skeptically, require evidence, actively search for missed edge cases and missing comments, and prefer `FIX` over `PASS` when evidence is incomplete.

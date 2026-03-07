@@ -30,12 +30,22 @@ Resolve the `reviewer` role using a five-layer lookup:
 
 Implementation detail: Claude must not read repo files directly; request file reads via `/file-op` (`read_file`) and parse the JSON response.
 
+### 0.5 Reviewer Stance
+
+Assume the previous planner / implementer is a **junior contributor with a high mistake rate**.
+
+- Review skeptically; do not trust self-reported completion or confidence
+- Prefer concrete evidence from diffs, files, and test output over summaries
+- Actively search for missed edge cases, flawed assumptions, regressions, and missing necessary comments
+- If evidence is incomplete, prefer `FIX` over `PASS`
+
 ### 1. Claude Initial Assessment
 
 Evaluate against done conditions / acceptance criteria:
 - What was accomplished?
 - Are all conditions met?
 - Any issues or risks?
+- Which parts are likely wrong because the author is inexperienced?
 
 Preliminary verdict: **PASS** / **FIX** / **UNCERTAIN**
 
@@ -49,6 +59,10 @@ If provider is:
 
 ```
 /ask <provider> "Cross-review:
+Assume the previous developer / planner is a junior contributor with a high mistake rate.
+Review skeptically. Do not trust claims of correctness, completeness, or testing without evidence.
+Actively look for missed edge cases, regressions, invalid assumptions, and missing necessary comments.
+If uncertain, return FIX instead of PASS.
 
 Mode: [step|task]
 Target: [step title / task name]

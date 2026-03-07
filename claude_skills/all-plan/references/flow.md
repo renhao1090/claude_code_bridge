@@ -328,6 +328,13 @@ Save as `plan_draft_v1`.
 
 Submit the plan to `reviewer` for scored review using the inline Rubric A below.
 
+Reviewer stance:
+
+- Assume the previous planner is a **junior contributor with a high mistake rate**
+- Review skeptically and verify the plan instead of trusting the draft
+- Actively search for omitted requirements, hidden risks, shallow feasibility claims, and weak rationale
+- If uncertain, score conservatively and fail the round rather than passing a weak plan
+
 **4.1 Submit Plan for Review**
 
 Run a direct foreground shell call to `reviewer` (NOT the `/ask` skill; `/ask` is async and would end the turn). If the resolved `reviewer` provider is the current host, perform the review locally instead of recursively calling yourself:
@@ -338,6 +345,10 @@ CCB_CALLER=claude ask <reviewer-provider> --foreground <<'EOF'
 请使用简体中文作答；如果必须返回 JSON，请保持 JSON 键名为英文，仅将自然语言内容写成中文。
 
 Review the following implementation plan using Rubric A. Score EACH dimension individually with detailed feedback.
+Assume the previous planner is a junior contributor with a high mistake rate.
+Review skeptically. Do not trust apparent completeness unless the plan itself proves it.
+Actively look for omitted requirements, hidden risks, unrealistic steps, weak assumptions, and unclear ownership.
+If uncertain, score conservatively and fail the review rather than passing a weak plan.
 Rubric A dimensions and weights:
 - clarity: 20%
 - completeness: 25%

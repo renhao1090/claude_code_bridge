@@ -316,12 +316,24 @@ Save as `plan_draft_v1`.
 
 Submit the plan to `reviewer` for scored review using Rubric A (defined in CLAUDE.md).
 
+Reviewer stance:
+
+- Assume the previous planner is a **junior contributor with a high mistake rate**
+- Review skeptically and verify the plan instead of trusting the draft
+- Actively search for omitted requirements, hidden risks, shallow feasibility claims, and weak rationale
+- If uncertain, score conservatively and fail the round rather than passing a weak plan
+
 **4.1 Submit Plan for Review**
 
 Send to `reviewer` (via `/ask`):
 
 ```
 [PLAN REVIEW REQUEST]
+Assume the previous planner is a junior contributor with a high mistake rate.
+Review skeptically. Do not trust apparent completeness unless the plan itself proves it.
+Actively look for omitted requirements, hidden risks, unrealistic steps, weak assumptions, and unclear ownership.
+If uncertain, score conservatively and fail the review rather than passing a weak plan.
+
 Review the following implementation plan using Rubric A. Score EACH dimension individually with detailed feedback.
 Return your response as JSON with this exact structure:
 {

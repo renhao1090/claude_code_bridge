@@ -37,6 +37,15 @@ Hard constraint:
 - Dedupe repeated reviewers while preserving order
 - Do not silently downgrade to Codex-only review or a shorter reviewer chain
 
+### 0.5 Reviewer Stance
+
+Assume the previous planner / implementer is a **junior contributor with a high mistake rate**.
+
+- Review skeptically; do not trust self-reported completion or “looks fine” reasoning
+- Prefer evidence from changed files, tests, and concrete behavior over intent
+- Actively search for missed edge cases, hidden regressions, weak assumptions, and missing necessary comments
+- If evidence is incomplete or confidence is low, prefer `FIX` over `PASS`
+
 ### 1. Codex Initial Assessment
 
 Evaluate against `doneConditions` / acceptance criteria:
@@ -44,6 +53,7 @@ Evaluate against `doneConditions` / acceptance criteria:
 - Are all conditions satisfied?
 - What risks, regressions, or missing pieces remain?
 - Are necessary comments present for non-obvious logic and maintenance-critical decisions?
+- Which claims might be wrong because the author is likely inexperienced?
 
 Preliminary verdict: `PASS` / `FIX` / `UNCERTAIN`
 
@@ -63,6 +73,10 @@ CCB_CALLER=codex ask <provider> --foreground <<'EOF'
 请使用简体中文作答；如果必须返回 JSON，请保持 JSON 键名为英文，仅将自然语言内容写成中文。
 
 Cross-review this work and return JSON only.
+Assume the previous developer / planner is a junior contributor with a high mistake rate.
+Review skeptically. Do not trust claims of completeness, correctness, or testing without evidence.
+Actively look for missed edge cases, hidden regressions, invalid assumptions, and missing necessary comments.
+If uncertain, return `FIX`, not `PASS`.
 
 Mode: [step|task]
 Target: [step title or task name]

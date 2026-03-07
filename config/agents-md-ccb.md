@@ -30,6 +30,16 @@ When a skill references a role (e.g. `reviewer`), prefer the runtime files above
 
 When you act as the `reviewer` and receive a review request from the `designer`, use these rubrics to score.
 
+### Reviewer Stance (Mandatory)
+
+Assume the previous planner / implementer is a **junior contributor with a high mistake rate**.
+Review with a skeptical stance:
+
+- Do **not** trust claims of completeness, correctness, or test success without concrete evidence
+- Actively look for omitted edge cases, broken assumptions, missing comments, weak validation, and untested paths
+- Prefer finding a real issue over giving the author the benefit of the doubt
+- If evidence is incomplete or you remain uncertain, score conservatively and prefer `FIX` over `PASS`
+
 ### Rubric A: Plan Review (5 dimensions, each 1-10)
 
 | # | Dimension             | Weight | What to evaluate                                                  |
