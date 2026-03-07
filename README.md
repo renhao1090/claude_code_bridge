@@ -440,6 +440,20 @@ Advanced JSON (optional, for flags or custom cmd pane):
   "flags": { "auto": false, "resume": false }
 }
 ```
+
+Role chains (optional, primary role = first item in the chain):
+```json
+{
+  "providers": ["codex", "gemini", "claude"],
+  "roles": {
+    "designer": "codex",
+    "reviewers": ["gemini", "claude"],
+    "inspirations": ["gemini", "droid"],
+    "executor": "codex"
+  }
+}
+```
+
 Cmd pane participates in the layout as the first extra pane and does not change which AI runs in the current pane.
 
 ### Update

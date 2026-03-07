@@ -6,8 +6,8 @@ Planning skill using abstract roles resolved from runtime role files first, then
 
 **Roles used by this skill** (resolve in this order: `.autoflow/roles.session.json` → `.autoflow/roles.json` → fallback role table):
 - `designer` — Primary planner, owns the plan from start to finish
-- `inspiration` — Creative brainstorming consultant (unreliable, use with judgment)
-- `reviewer` — Scored quality gate, evaluates the plan using Rubric A (must pass >= 7.0)
+- `inspiration` — Creative brainstorming consultants (`inspirations`, fallback `inspiration`; unreliable, use with judgment)
+- `reviewer` — Scored quality gate reviewers (`reviewers`, fallback `reviewer`; every configured reviewer must pass)
 
 ---
 
@@ -217,13 +217,28 @@ Save as `design_brief`.
 
 ---
 
-### Phase 2: Inspiration Brainstorming
+### Phase 2: Inspiration Brainstorming Chain
 
-Send the design brief to `inspiration` for creative input. The `inspiration` provider excels at divergent thinking, aesthetic ideas, and unconventional approaches — but is often unreliable, so treat all output as **reference only**.
+Send the design brief to the resolved inspiration chain for creative input. The inspiration providers excel at divergent thinking, aesthetic ideas, and unconventional approaches — but they are often unreliable, so treat all output as **reference only**.
 
-**2.1 Request Inspiration**
+Resolve inspirations with this priority:
 
-Run a direct foreground shell call to `inspiration` (NOT the `/ask` skill; `/ask` is async and would end the turn). If the resolved `inspiration` provider is the current host, generate this phase locally instead of recursively calling yourself:
+1. `.autoflow/roles.session.json` → `roleChains.inspirations`, fallback `inspiration`
+2. `.autoflow/roles.json` → `roleChains.inspirations`, fallback `inspiration`
+3. Fallback role table → wrap `inspiration` as a one-item chain
+
+Deduplicate providers while preserving order.
+
+**2.1 Request Inspiration Sequentially**
+
+For each provider in the resolved inspiration chain:
+
+- Run a direct foreground shell call (NOT the `/ask` skill; `/ask` is async and would end the turn)
+- If the resolved provider is the current host, generate this phase locally instead of recursively calling yourself
+- If one provider is unavailable, record it as skipped and continue with the remaining inspiration providers
+- If the full chain is empty / disabled / unavailable, skip Phase 2 entirely and proceed to Phase 3
+
+Recommended prompt:
 
 ```bash
 CCB_CALLER=codex ask <inspiration-provider> --foreground <<'EOF'
@@ -245,33 +260,34 @@ Be bold and creative. Practical feasibility is secondary — inspiration is the 
 EOF
 ```
 
-Capture stdout and save it as `inspiration_response`.
+Capture each provider's stdout and save it into `inspiration_responses[]`.
 
 **2.2 The `designer` Filters Inspiration Ideas**
 
-After receiving the response, the `designer` MUST:
+After receiving all inspiration responses, the `designer` MUST:
 
 1. Read all suggestions critically
 2. Classify each idea:
    - **Adopt** — genuinely improves the design, feasible within constraints
    - **Adapt** — interesting kernel but needs reworking to be practical
    - **Discard** — creative but impractical, off-target, or contradicts requirements
-3. Present the filtered list to the user:
+3. Preserve provider attribution for each adopted / adapted / discarded item
+4. Present the filtered list to the user:
 
 ```
 INSPIRATION FILTER
 ==========================
 Adopted:
-- [idea]: [why it's valuable]
+- [provider] [idea]: [why it's valuable]
 
 Adapted:
-- [idea] → [how the `designer` will modify it]: [rationale]
+- [provider] [idea] → [how the `designer` will modify it]: [rationale]
 
 Discarded:
-- [idea]: [why it doesn't fit]
+- [provider] [idea]: [why it doesn't fit]
 ```
 
-4. Ask user: "Do you agree with this selection, or want to override any decisions?"
+5. Ask user: "Do you agree with this selection, or want to override any decisions?"
 
 Save filtered result as `adopted_inspiration`.
 
@@ -316,8 +332,8 @@ Acceptance Criteria:
 - [ ] [criterion 1]
 - [ ] [criterion 2]
 
-Inspiration Credits (from `inspiration`):
-- [adopted idea and how it was integrated]
+Inspiration Credits (from `inspirations`):
+- [provider] [adopted idea and how it was integrated]
 ```
 
 Save as `plan_draft_v1`.
@@ -326,11 +342,23 @@ Save as `plan_draft_v1`.
 
 ### Phase 4: Scored Review
 
-Submit the plan to `reviewer` for scored review using the inline Rubric A below.
+Submit the plan to the resolved reviewer chain for scored review using the inline Rubric A below.
+
+Resolve reviewers with this priority:
+
+1. `.autoflow/roles.session.json` → `roleChains.reviewers`, fallback `reviewer`
+2. `.autoflow/roles.json` → `roleChains.reviewers`, fallback `reviewer`
+3. Fallback role table → wrap `reviewer` as a one-item chain
+
+Hard constraints:
+
+- Every configured reviewer must be non-Codex and available
+- Do not silently shorten the reviewer chain
+- If any reviewer is disabled / invalid / unavailable, stop and ask the user to fix the reviewer configuration
 
 **4.1 Submit Plan for Review**
 
-Run a direct foreground shell call to `reviewer` (NOT the `/ask` skill; `/ask` is async and would end the turn). If the resolved `reviewer` provider is the current host, perform the review locally instead of recursively calling yourself:
+Run a direct foreground shell call to each reviewer in order (NOT the `/ask` skill; `/ask` is async and would end the turn). If the resolved reviewer provider is the current host, perform the review locally instead of recursively calling yourself:
 
 ```bash
 CCB_CALLER=codex ask <reviewer-provider> --foreground <<'EOF'
@@ -391,15 +419,17 @@ Return your response as JSON with this exact structure:
 EOF
 ```
 
+Capture each valid reviewer response into `review_round.reviews[]`.
+
 **4.2 Parse and Judge**
 
-After receiving the `reviewer`'s JSON response:
+After receiving all reviewer JSON responses:
 
 ```
 iteration = 1
 
 CHECK:
-  - If overall >= 7.0 AND no single dimension score <= 3 → PASS
+  - If EVERY reviewer has overall >= 7.0 AND no single dimension score <= 3 → PASS
   - Otherwise → FAIL
 ```
 
@@ -407,11 +437,11 @@ CHECK:
 
 ```
 WHILE result == FAIL AND iteration <= 3:
-  1. Read each dimension's weaknesses and fix suggestions
-  2. Read critical_issues list
-  3. Revise plan_draft to address ALL issues
+  1. Read each reviewer's dimension weaknesses and fix suggestions
+  2. Merge all reviewers' critical_issues lists
+  3. Revise plan_draft to address ALL issues across the reviewer chain
   4. Save as plan_draft_v{iteration+1}
-  5. Re-submit to `reviewer` via /ask (same template)
+  5. Re-submit to EVERY reviewer in order (same template)
   6. iteration += 1
   7. Re-check PASS/FAIL
 
@@ -425,18 +455,13 @@ IF iteration > 3 AND still FAIL:
 ```
 REVIEW: PASSED (Round [N])
 =================================
-| Dimension             | Score | Weight | Weighted |
-|-----------------------|-------|--------|----------|
-| Clarity               | X/10  | 20%    | X.XX     |
-| Completeness          | X/10  | 25%    | X.XX     |
-| Feasibility           | X/10  | 25%    | X.XX     |
-| Risk Assessment       | X/10  | 15%    | X.XX     |
-| Requirement Alignment | X/10  | 15%    | X.XX     |
-|-----------------------|-------|--------|----------|
-| OVERALL               |       |        | X.XX/10  |
+| Reviewer | Overall | Min Dimension | Status |
+|----------|---------|---------------|--------|
+| [gemini] | X.XX/10 | X/10          | PASS   |
+| [claude] | X.XX/10 | X/10          | PASS   |
 
 Key Strengths:
-- [from `reviewer` response]
+- [merged from reviewer chain]
 
 Addressed Issues:
 - [issues fixed during iteration, if any]
@@ -457,7 +482,7 @@ Use this template:
 ```markdown
 # {Feature Name} - Solution Design
 
-> Generated by all-plan (`designer` + `inspiration` + `reviewer`)
+> Generated by all-plan (`designer` + `inspirations` + `reviewers`)
 
 ## Overview
 
@@ -465,7 +490,7 @@ Use this template:
 
 **Readiness Score**: [X]/100
 
-**Review Score**: [X.XX]/10 (passed round [N])
+**Reviewer Chain**: [N] reviewers passed in round [N]
 
 **Generated**: [Date]
 ```
@@ -559,21 +584,17 @@ Finish the plan document with credits and appendix:
 
 | Idea | Status | How Integrated |
 |------|--------|----------------|
-| [idea 1] | Adopted | [how it was used] |
-| [idea 2] | Adapted | [how it was modified] |
+| [provider] [idea 1] | Adopted | [how it was used] |
+| [provider] [idea 2] | Adapted | [how it was modified] |
 
 ---
 
 ## Review Summary
 
-| Dimension | Score |
-|-----------|-------|
-| Clarity | X/10 |
-| Completeness | X/10 |
-| Feasibility | X/10 |
-| Risk Assessment | X/10 |
-| Requirement Alignment | X/10 |
-| **Overall** | **X.XX/10** |
+| Reviewer | Overall | Key Concern |
+|----------|---------|-------------|
+| [gemini] | X.XX/10 | [main feedback] |
+| [claude] | X.XX/10 | [main feedback] |
 
 Review rounds: [N]
 
@@ -606,8 +627,8 @@ Summary:
 - Steps: [N] implementation steps
 - Risks: [N] identified with mitigations
 - Readiness: [X]/100
-- Review Score: [X.XX]/10 (round [N])
-- Inspiration Ideas: [N] adopted, [N] adapted, [N] discarded
+- Reviewer Chain: [N] reviewers passed in round [N]
+- Inspiration Ideas: [N] adopted, [N] adapted, [N] discarded across [N] inspiration providers
 
 Next: Review the plan and proceed with implementation when ready.
 ```
@@ -616,14 +637,14 @@ Next: Review the plan and proceed with implementation when ready.
 
 ## Principles
 
-1. **`designer` Owns the Design**: The `designer` is the sole planner; `inspiration` and `reviewer` are consultants
+1. **`designer` Owns the Design**: The `designer` is the sole planner; inspirations and reviewers are consultants
 2. **Structured Clarification**: Use option-based questions to systematically capture requirements
 3. **Readiness Scoring**: Quantify requirement completeness before proceeding
-4. **`inspiration` for Ideas Only**: Leverage creativity but never blindly follow it
+4. **`inspiration` for Ideas Only**: Leverage creativity but never blindly follow any inspiration provider
 5. **User Controls Inspiration**: User decides which ideas to adopt/discard
-6. **`reviewer` as Quality Gate**: Plan must pass Rubric A (>= 7.0) before proceeding
-7. **Dimension-Level Feedback**: The `reviewer` scores each dimension individually with actionable fixes
-8. **Auto-Correction with Limits**: Max 3 review rounds; escalate to user if still failing
+6. **`reviewer` as Quality Gate**: Every configured reviewer must pass Rubric A (>= 7.0) before proceeding
+7. **Dimension-Level Feedback**: Each reviewer scores every dimension individually with actionable fixes
+8. **Auto-Correction with Limits**: Max 3 review rounds; escalate to user if any reviewer still fails
 9. **Concrete Deliverables**: Output actionable plan document, not just discussion notes
 10. **Research When Needed**: Use WebSearch for external knowledge when applicable
 
@@ -633,8 +654,8 @@ Next: Review the plan and proceed with implementation when ready.
 
 - This skill is designed for complex features or architectural decisions
 - For simple tasks, use direct implementation instead
-- Resolve `inspiration` and `reviewer` via runtime role files first. If no runtime override exists, use the fallback role table.
+- Resolve `inspirations` / `reviewers` via runtime role files first. If no runtime override exists, use the fallback role table.
 - Do NOT use the `/ask` skill for Phase 2 or Phase 4; use direct foreground `ask --foreground` so the same turn can continue after the reply arrives.
-- If `inspiration` is explicitly disabled (`null` / `off`) or the provider is not available, skip Phase 2 and proceed directly to Phase 3
-- If `reviewer` is explicitly disabled (`null` / `off`) or the provider is not available, skip Phase 4 and present the plan directly to user
+- If some inspiration providers are unavailable, continue with the remaining inspiration providers; if none remain, skip Phase 2 and proceed directly to Phase 3
+- If any configured reviewer is disabled (`null` / `off`) or unavailable, stop and ask the user to fix the reviewer chain before proceeding
 - Plans are saved to `plans/` directory with descriptive filenames

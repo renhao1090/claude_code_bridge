@@ -42,6 +42,8 @@ Resolve `designer`, `reviewer`, and `executor` with this order:
 4. Role Assignment table from `AGENTS.md` / `CLAUDE.md`
 5. Built-in defaults: `designer=codex`, `reviewer=gemini`, `executor=codex`
 
+If `meta.roleChains.reviewers` / `roleChains.reviewers` or `meta.roleChains.inspirations` / `roleChains.inspirations` exist, treat the singular `reviewer` / `inspiration` as the first item in that chain.
+
 ### 2. Step Design
 
 Perform a lightweight dual design for the current step.
@@ -146,8 +148,8 @@ Run `/review` in `step` mode using:
 The review result must produce a final verdict: `PASS`, `FIX`, or `BLOCKED`.
 
 Hard constraint:
-- `/review` MUST obtain a valid external review payload from a non-Codex `reviewer`
-- If the reviewer resolves to `codex`, is unavailable, or returns invalid JSON, treat the step as `BLOCKED`
+- `/review` MUST obtain a valid external review payload from every configured non-Codex reviewer in the reviewer chain
+- If any reviewer resolves to `codex`, is unavailable, or returns invalid JSON, treat the step as `BLOCKED`
 - Do not finalize the step on Codex-only review
 - Missing necessary comments on non-obvious code should usually result in `FIX`, not `PASS`
 
@@ -207,7 +209,7 @@ Run `/review` in `task` mode using:
 - `changedFiles`: all files changed during the task
 - `proof`: accumulated step summaries + validation notes
 
-The same hard constraint applies here: no task completion without a valid external non-Codex review.
+The same hard constraint applies here: no task completion without a valid external non-Codex review chain.
 
 ### 9. Issue Handling After Final Review
 

@@ -1,6 +1,6 @@
 # Review (Codex Version)
 
-Mandatory dual review by Codex (initial assessment) and an external cross-review provider (`reviewer` role, default `gemini`).
+Mandatory review by Codex (initial assessment) plus an external cross-review chain (`reviewers`, falling back to `reviewer`, default `["gemini"]`).
 
 ## Modes
 
@@ -18,22 +18,24 @@ Mandatory dual review by Codex (initial assessment) and an external cross-review
 
 ## Execution Flow
 
-### 0. Resolve Cross-Review Provider
+### 0. Resolve Cross-Review Chain
 
-Resolve the `reviewer` role using this priority:
+Resolve the reviewer chain in this priority:
 
-1. `.ccb/state.json` → `meta.roles.reviewer`
-2. `.autoflow/roles.session.json`
-3. `.autoflow/roles.json`
-4. Role Assignment table from `AGENTS.md` / `CLAUDE.md`
-5. Built-in default: `gemini`
+1. `.ccb/state.json` → `meta.roleChains.reviewers`, fallback `meta.roles.reviewer`
+2. `.autoflow/roles.session.json` → `roleChains.reviewers`, fallback `reviewer`
+3. `.autoflow/roles.json` → `roleChains.reviewers`, fallback `reviewer`
+4. Role Assignment table from `AGENTS.md` / `CLAUDE.md` → wrap `reviewer` as a one-item chain
+5. Built-in default: `["gemini"]`
 
 Codex may read these files directly.
 
 Hard constraint:
-- The resolved `reviewer` MUST be a non-Codex provider
-- `reviewer=codex`, `null`, `off`, or missing availability is a configuration / runtime failure for `/review`
-- Do not silently downgrade to Codex-only review
+- The resolved chain MUST contain at least one external reviewer
+- Every resolved reviewer MUST be a non-Codex provider
+- `codex`, `null`, `off`, invalid values, or missing availability in any chain position is a configuration / runtime failure for `/review`
+- Dedupe repeated reviewers while preserving order
+- Do not silently downgrade to Codex-only review or a shorter reviewer chain
 
 ### 1. Codex Initial Assessment
 
@@ -47,9 +49,9 @@ Preliminary verdict: `PASS` / `FIX` / `UNCERTAIN`
 
 ### 2. Cross-Review
 
-Cross-review is REQUIRED.
+Cross-review is REQUIRED for every reviewer in the resolved chain, in order.
 
-If the resolved reviewer is:
+For each reviewer in `crossReviewers`:
 - `codex` → stop and return `BLOCKED` with reason `reviewer_is_codex`
 - `gemini` / `claude` / `droid` / `opencode` → use a direct foreground `ask` call if the provider is available
 - unavailable / disabled → stop and return `BLOCKED` with reason `provider_unavailable`
@@ -83,7 +85,9 @@ Return:
 EOF
 ```
 
-If parsing fails, stop and return `BLOCKED` with reason `invalid_response`.
+Capture each valid JSON reply into `crossAssessments[]` with its reviewer name.
+
+If any review response fails to parse, stop and return `BLOCKED` with reason `invalid_response`.
 
 When reviewing, treat missing necessary comments as a real quality issue when:
 - the code introduces non-obvious control flow or state transitions
@@ -92,17 +96,26 @@ When reviewing, treat missing necessary comments as a real quality issue when:
 
 ### 3. Final Decision
 
-| Codex | Cross-review | Result |
-|-------|--------------|--------|
+Aggregate the external chain first:
+
+- `crossVerdict = PASS` only if every `crossAssessments[i].verdict == PASS`
+- `crossVerdict = FIX` if any reviewer returns `FIX`
+- `crossVerdict = BLOCKED` if any reviewer response is missing / invalid
+
+Final decision:
+
+| Codex | Cross-review chain | Result |
+|-------|--------------------|--------|
 | PASS | PASS | → PASS |
 | PASS | FIX | → FIX |
 | FIX | PASS | → FIX |
 | FIX | FIX | → FIX |
-| UNCERTAIN | * | → Codex makes the final call |
+| UNCERTAIN | PASS | → Codex makes the final call |
+| UNCERTAIN | FIX | → FIX |
 
-Merge fix items from both assessments, deduplicate, and keep at most 3 user-actionable items.
+Merge fix items from Codex and every external assessment, deduplicate, and keep at most 3 user-actionable items.
 
-If Step 2 did not produce a valid external review payload, the final verdict is `BLOCKED`, not `PASS`.
+If Step 2 did not produce a valid external review payload for every reviewer, the final verdict is `BLOCKED`, not `PASS`.
 
 ## Output Schema
 
@@ -110,20 +123,23 @@ If Step 2 did not produce a valid external review payload, the final verdict is 
 {
   "mode": "step|task",
   "target": "<step title or task name>",
-  "crossReviewer": "gemini|claude|droid|opencode|codex|null",
+  "crossReviewers": ["gemini|claude|droid|opencode"],
   "verdict": "PASS|FIX|BLOCKED",
   "codexAssessment": {
     "verdict": "PASS|FIX|UNCERTAIN",
     "reason": "<reason>"
   },
-  "crossAssessment": {
-    "verdict": "PASS|FIX|null",
-    "agreedWithCodex": true,
-    "skipped": false,
-    "skipReason": null,
-    "missedIssues": ["<issue>"],
-    "fixItems": ["<item>"]
-  },
+  "crossAssessments": [
+    {
+      "reviewer": "gemini|claude|droid|opencode",
+      "verdict": "PASS|FIX|null",
+      "agreedWithCodex": true,
+      "skipped": false,
+      "skipReason": null,
+      "missedIssues": ["<issue>"],
+      "fixItems": ["<item>"]
+    }
+  ],
   "finalDecision": {
     "verdict": "PASS|FIX|BLOCKED",
     "reason": "<reason>",
@@ -140,7 +156,7 @@ If Step 2 did not produce a valid external review payload, the final verdict is 
 - Tests appropriate for the change?
 - No obvious regressions introduced?
 - Necessary comments present for non-obvious logic?
-- External reviewer JSON captured successfully?
+- External reviewer JSON captured successfully for every configured reviewer?
 
 ### task mode
 - All acceptance criteria met?
@@ -149,11 +165,11 @@ If Step 2 did not produce a valid external review payload, the final verdict is 
 - Documentation / report complete?
 - Final verification credible?
 - Necessary comments added in maintenance-sensitive areas?
-- External reviewer JSON captured successfully?
+- External reviewer JSON captured successfully for every configured reviewer?
 
 ## Principles
 
-1. **Mandatory external review**: no finalize without a valid non-Codex cross-review
+1. **Mandatory external review chain**: no finalize without valid non-Codex cross-review from every configured reviewer
 2. **Binary output**: Final verdict is `PASS`, `FIX`, or `BLOCKED`
 3. **Traceable**: Keep enough detail for `.ccb/plan_log.md` and final reports
 4. **No silent downgrade**: unavailable / invalid cross-review must block the task

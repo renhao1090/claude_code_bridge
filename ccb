@@ -30,8 +30,11 @@ from terminal import TmuxBackend, WeztermBackend, detect_terminal, is_wsl, get_s
 from compat import setup_windows_encoding
 from autoflow_roles import (
     build_roles_payload,
+    extract_role_chains,
+    merge_role_chains,
     merge_roles,
-    parse_cli_roles,
+    parse_cli_roles_config,
+    read_project_role_chains,
     read_project_roles,
     remove_session_roles,
     write_session_roles,
@@ -3575,11 +3578,16 @@ def cmd_start(args):
             print(f"❌ {message}", file=sys.stderr)
         return 2
 
-    cli_roles, cli_role_errors = parse_cli_roles(getattr(args, "role", []) or [])
+    cli_roles_config, cli_role_errors = parse_cli_roles_config(getattr(args, "role", []) or [])
     if cli_role_errors:
         for message in cli_role_errors:
             print(f"❌ {message}", file=sys.stderr)
         return 2
+    cli_roles = {
+        role_name: cli_roles_config.get(role_name)
+        for role_name in ("designer", "inspiration", "reviewer", "executor")
+        if role_name in cli_roles_config
+    }
 
     if not providers:
         raw_providers = config_data.get("providers")
@@ -3605,11 +3613,23 @@ def cmd_start(args):
     cmd_config = config_data.get("cmd") if isinstance(config_data, dict) else None
     config_roles = config_data.get("roles") if isinstance(config_data.get("roles"), dict) else {}
     project_roles = read_project_roles(work_dir)
+    project_role_chains = read_project_role_chains(work_dir)
+    config_role_chains = extract_role_chains(config_roles)
+    cli_role_chains = extract_role_chains(cli_roles_config)
     resolved_roles, role_sources = merge_roles(
         project_roles=project_roles,
         config_roles=config_roles,
         cli_roles=cli_roles,
     )
+    resolved_role_chains, role_chain_sources = merge_role_chains(
+        project_role_chains=project_role_chains,
+        config_role_chains=config_role_chains,
+        cli_role_chains=cli_role_chains,
+    )
+    for role_name, chain_name in (("inspiration", "inspirations"), ("reviewer", "reviewers")):
+        chain = resolved_role_chains.get(chain_name, [])
+        resolved_roles[role_name] = chain[0] if chain else None
+        role_sources[role_name] = role_chain_sources.get(chain_name, role_sources.get(role_name, "default"))
     if cmd_enabled:
         if isinstance(cmd_config, dict):
             cmd_config = dict(cmd_config)
@@ -3629,7 +3649,9 @@ def cmd_start(args):
         role_bits.append(f"{role_name}={value if value is not None else 'off'}")
     session_roles_payload = build_roles_payload(
         resolved_roles,
+        role_chains=resolved_role_chains,
         sources=role_sources,
+        chain_sources=role_chain_sources,
         cwd=work_dir,
         started_providers=providers,
         label=" ".join(role_bits),

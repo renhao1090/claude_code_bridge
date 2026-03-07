@@ -57,7 +57,13 @@ def test_cmd_start_writes_and_cleans_session_roles(monkeypatch, tmp_path: Path) 
         providers=["codex"],
         resume=False,
         auto=False,
-        role=["designer=codex", "inspiration=off", "reviewer=claude"],
+        role=[
+            "designer=codex",
+            "inspiration=off",
+            "inspiration=droid",
+            "reviewer=claude",
+            "reviewer=gemini",
+        ],
     )
 
     rc = ccb.cmd_start(args)
@@ -67,13 +73,21 @@ def test_cmd_start_writes_and_cleans_session_roles(monkeypatch, tmp_path: Path) 
     assert captured["session_exists_during_run"] is True
     payload = captured["payload"]
     assert payload["designer"] == "codex"
-    assert payload["inspiration"] is None
+    assert payload["inspiration"] == "droid"
     assert payload["reviewer"] == "claude"
     assert payload["executor"] == "codex"
+    assert payload["roleChains"] == {
+        "inspirations": ["droid"],
+        "reviewers": ["claude", "gemini"],
+    }
     assert payload["_meta"]["sources"] == {
         "designer": "cli",
         "inspiration": "cli",
         "reviewer": "cli",
         "executor": "default",
+    }
+    assert payload["_meta"]["chainSources"] == {
+        "inspirations": "cli",
+        "reviewers": "cli",
     }
     assert not (tmp_path / ".autoflow" / "roles.session.json").exists()

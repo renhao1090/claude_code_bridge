@@ -37,12 +37,14 @@ Extract from the `/all-plan` result:
 - ordered `steps`
 - `finalDone` (acceptance criteria)
 - `resolvedRoles`
+- `resolvedRoleChains`
 - `roleRuntime`
 - key risks / review notes
 
-Before moving on, validate `resolvedRoles.reviewer`:
-- it must be a non-Codex provider
-- if it resolves to `codex`, `null`, or `off`, stop and ask the user to configure `.autoflow/roles*.json` or the fallback role table so `/tr` can perform mandatory cross-review
+Before moving on, validate `resolvedRoleChains.reviewers`:
+- it must contain at least one non-Codex provider
+- every configured reviewer must be a non-Codex provider
+- if any reviewer resolves to `codex`, `null`, `off`, or the chain is empty, stop and ask the user to configure `.autoflow/roles*.json` or the fallback role table so `/tr` can perform mandatory cross-review
 
 ### 3. User Confirmation
 
@@ -69,7 +71,7 @@ Show a concise summary:
 Ask for explicit confirmation before writing `.ccb/*`.
 
 Make the confirmation note explicit:
-- `/tr` will block if the configured `reviewer` cannot perform external cross-review
+- `/tr` will block if any configured reviewer in the reviewer chain cannot perform external cross-review
 
 ### 4. Save Files
 
@@ -88,13 +90,21 @@ Required `state.json` content:
   "meta": {
     "roles": {
       "designer": "<resolved designer>",
-      "inspiration": "<resolved inspiration or null>",
-      "reviewer": "<resolved reviewer, must be non-codex>",
+      "inspiration": "<primary inspiration or null>",
+      "reviewer": "<primary reviewer, must be non-codex>",
       "executor": "<resolved executor>"
     },
+    "roleChains": {
+      "inspirations": ["<provider>", "<provider>"],
+      "reviewers": ["<provider>", "<provider>"]
+    },
     "roleRuntime": {
-      "inspiration": { "status": "<used|disabled|skipped_unavailable|skipped_not_needed>" },
-      "reviewer": { "status": "<used|disabled|skipped_unavailable>" }
+      "inspirations": [
+        { "provider": "<provider>", "status": "<used|disabled|skipped_unavailable|skipped_not_needed>" }
+      ],
+      "reviewers": [
+        { "provider": "<provider>", "status": "<used|disabled|skipped_unavailable>" }
+      ]
     }
   },
   "objective": {

@@ -32,6 +32,43 @@ def test_load_start_config_parses_roles(tmp_path: Path) -> None:
         "inspiration": None,
         "reviewer": "claude",
         "executor": "codex+opencode",
+        "roleChains": {
+            "inspirations": [],
+            "reviewers": ["claude"],
+        },
+    }
+
+
+def test_load_start_config_parses_role_chains(tmp_path: Path) -> None:
+    config_dir = tmp_path / ".ccb"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    (config_dir / "ccb.config").write_text(
+        json.dumps(
+            {
+                "providers": ["codex", "gemini", "claude"],
+                "roles": {
+                    "designer": "codex",
+                    "reviewers": ["gemini", "claude"],
+                    "inspirations": ["droid", "gemini"],
+                    "executor": "codex",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    config = load_start_config(tmp_path)
+
+    assert config.errors == ()
+    assert config.data["roles"] == {
+        "designer": "codex",
+        "reviewer": "gemini",
+        "inspiration": "droid",
+        "executor": "codex",
+        "roleChains": {
+            "reviewers": ["gemini", "claude"],
+            "inspirations": ["droid", "gemini"],
+        },
     }
 
 

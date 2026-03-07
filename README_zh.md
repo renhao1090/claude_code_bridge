@@ -388,6 +388,23 @@ codex,gemini,opencode,claude
 codex,gemini,opencode,claude,cmd
 ```
 
+高级 JSON（可选，可配置 flags / cmd / 角色链）：
+```json
+{
+  "providers": ["codex", "gemini", "claude"],
+  "cmd": { "enabled": true, "title": "CCB-Cmd", "start_cmd": "bash" },
+  "flags": { "auto": false, "resume": false },
+  "roles": {
+    "designer": "codex",
+    "reviewers": ["gemini", "claude"],
+    "inspirations": ["gemini", "droid"],
+    "executor": "codex"
+  }
+}
+```
+
+角色链里第一个 provider 会作为主 `reviewer` / `inspiration` 写入运行时快照，其余 provider 按顺序参与创意/复核链路。
+
 cmd pane 作为第一个额外 pane 参与布局，不会改变当前 pane 对应的 AI。
 
 ### 后续更新

@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from typing import Optional, Tuple
 
-from autoflow_roles import normalize_roles
+from autoflow_roles import normalize_roles_config
 from session_utils import legacy_project_config_dir, project_config_dir
 
 
@@ -80,7 +80,7 @@ def _parse_config_obj(obj: object) -> tuple[dict, list[str]]:
             if cmd_enabled and "cmd" not in data:
                 data["cmd"] = True
         if "roles" in data:
-            roles, role_errors = normalize_roles(data.get("roles"), source="ccb.config roles")
+            roles, role_errors = normalize_roles_config(data.get("roles"), source="ccb.config roles")
             errors.extend(role_errors)
             if roles:
                 data["roles"] = roles
