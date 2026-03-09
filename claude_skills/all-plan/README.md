@@ -8,6 +8,16 @@ Collaborative planning using abstract roles resolved from runtime role files fir
 /all-plan <your requirement or feature request>
 ```
 
+Embedded draft-only usage from `/tp`:
+
+```
+/all-plan
+MODE: draft_only
+CALLER: tp
+REQUIREMENT:
+<your requirement>
+```
+
 Example:
 ```
 /all-plan Design a caching layer for the API with Redis
@@ -21,7 +31,7 @@ Example:
 2. **Inspiration Brainstorming** - Creative ideas from `inspiration` (reference only)
 3. **Design** - `designer` creates the full plan, integrating adopted ideas
 4. **Scored Review** - `reviewer` scores using Rubric A (must pass >= 7.0)
-5. **Final Output** - Actionable plan saved to `plans/` directory
+5. **Final Output** - Standalone mode may save a plan under `plans/`; draft-only mode returns the plan without writing files
 
 ## Roles Used
 
@@ -54,3 +64,7 @@ A comprehensive plan including:
 - Risk management matrix
 - Review scores (per-dimension)
 - Inspiration credits (adopted/adapted/discarded)
+
+Safety rules:
+- Draft-only mode must not write `plans/*`, `.ccb/*`, or implementation/source files
+- Standalone mode may write only the plan document under `plans/`, not implementation code

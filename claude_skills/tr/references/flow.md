@@ -5,26 +5,41 @@ Execute current step while Claude stays in plan mode and Codex performs all file
 **File formats**: See `~/.claude/skills/docs/formats.md`
 **Protocol**: See `~/.claude/skills/docs/protocol.md`
 
+## Language Rule
+
+- Unless the user explicitly requests another language, all visible replies, progress updates, summaries, final handoff text, and visible reasoning notes in `/tr` MUST use **简体中文**
+- Do not switch to English for execution summaries, step completion notices, blocker messages, or final review handoff text
+- If a sub-step requires JSON-only output, keep JSON keys in English and use Chinese only in human-readable string values where allowed
+
+## Comment Rule
+
+- `/tr` 产生的任何代码都必须有**足够的必要注释**
+- 注释应优先解释为什么这样做、关键约束、不变量、状态流转、边界条件、兼容性/降级原因、以及维护者不易直接看懂的意图
+- 不要用注释重复显而易见的代码；但如果缺少说明会让 reviewer 或后续维护者需要重新推导逻辑，就必须补上
+- 代码缺少必要注释时，当前步骤应视为**未完成**
+
 ---
 
 ## Execution Flow
 
-**Auto-loop daemon**: started by `/tp` (`bash ~/.claude/skills/tr/scripts/autoloop.sh start`). `/tr` should assume it is running and only ensure the finalize request doesn't stop it.
+**Auto-loop daemon**: started only by a **confirmed** `/tp` flow (`bash ~/.claude/skills/tr/scripts/autoloop.sh start`). Draft-only `/tp` must not start it. `/tr` should assume it is running and only ensure the finalize request doesn't stop it.
 
 ### 1. Sync Current State (Codex)
 
 Claude does not read/modify repo files directly. Request Codex to:
 1) read `.ccb/state.json`
-2) validate `current`
-3) enforce attempt limits
-4) (if proceeding) increment attempts and persist back to `.ccb/state.json`
-5) return a compact step context for design
+2) if `meta.planApproval.status` exists and is not `"confirmed"`, fail with `Plan draft not confirmed. Use /tp confirm first.`
+3) validate `current`
+4) enforce attempt limits
+5) (if proceeding) increment attempts and persist back to `.ccb/state.json`
+6) return a compact step context for design
 
 Call `/file-op` with `FileOpsREQ`:
 - Template: `../templates/preflight.json`
 
 Interpret `FileOpsRES`:
 - If no plan → show `No plan. Use /tp first.` → Stop
+- If plan not confirmed → show `Plan draft not confirmed. Use /tp confirm first.` → Stop
 - If `current.type == "none"` → All done → Show summary → Stop
 - If attempts exceeded → request `autoflow_state_mark_blocked` with a reason → Stop
 - Otherwise use `data.stepContext` + `data.state.current` for Step Design
@@ -63,14 +78,22 @@ Output JSON:
 }
 ```
 
+Design requirement:
+- While planning the step, explicitly account for where necessary comments must be added in the implementation
+
 #### 2.2 Designer Independent Design (via `/ask <designer>`, unless Claude is already the `designer`)
 
 ```
 /ask <designer> "Independent step design:
 Step: [title]
 Context: [objective, relevant files, dependencies]
+The eventual implementation must include sufficient necessary comments for non-obvious logic, invariants, state transitions, edge cases, and maintenance-critical constraints.
 Return JSON only: { approach, doneConditions, risks, needsSplit, splitReason, proposedSubsteps }"
 ```
+
+Hard constraint:
+- Even when the external designer must return JSON only, keep the transport wrapped
+- Do NOT add `--no-wrap` unless this flow explicitly requires raw transport for that step
 
 If the resolved `designer` is Claude, skip the provider call and reuse Claude's local design as the designer pass.
 
@@ -117,6 +140,7 @@ Based on merged approach:
 - Build `FileOpsREQ` JSON (see `~/.claude/skills/docs/protocol.md`)
 - Include agreed done conditions
 - Note identified risks
+- Include a hard implementation rule: changed code must contain sufficient necessary comments for non-obvious logic and maintenance-critical constraints
 
 Key rule: Codex may modify code and artifacts needed to satisfy done conditions, but must **not** advance the step to `done` until Claude approves in Review.
 
@@ -146,6 +170,11 @@ Send the constructed FileOpsREQ via `/file-op`:
   - Codex handles non-mutating analysis locally.
   - Codex delegates repo-changing work to OpenCode and returns the final FileOpsRES.
 
+Comment requirement during execution:
+- Ensure changed code contains concise, necessary comments for non-obvious logic, invariants, state transitions, edge cases, and workaround code
+- Prefer explaining **why** and key constraints over repeating obvious code
+- Treat missing necessary comments as unfinished work, not optional polish
+
 ### 7. Handle FileOpsRES (Codex or OpenCode)
 
 **status = ok** → Go to Review
@@ -158,7 +187,11 @@ Note: `status = split` should be handled by Step 3 (Split Check). Treat unexpect
 
 ### 8. Review (Claude + Cross-Review)
 
-Invoke `/review` skill:
+You MUST load and execute the `review` skill in the same turn for this subphase.
+Do not replace it with an ad-hoc local review.
+Do not ask the user to manually run `/review` or `/tr`.
+
+Invoke `review` skill:
 
 ```
 /review step
@@ -171,6 +204,12 @@ Invoke `/review` skill:
 See `../../review/references/flow.md` for full flow (Claude assessment → role-routed cross-review → Final decision).
 
 Output: Review result with verdict (PASS/FIX/BLOCKED).
+
+Hard constraint:
+- `/review` MUST obtain a valid external review payload from every configured non-Claude reviewer in the reviewer chain
+- If any reviewer resolves to `claude`, is unavailable, or returns invalid JSON, treat the step as `BLOCKED`
+- Do not finalize the step on Claude-only review
+- Missing necessary comments on non-obvious code should usually result in `FIX`, not `PASS`
 
 ### 8.5 Test (Optional)
 
@@ -237,7 +276,11 @@ Triggered when Step 9 Finalize detects all steps completed (`current.type == 'no
 
 #### 10.1 Full Task Review
 
-Invoke `/review` skill with task mode:
+You MUST load and execute the `review` skill in the same turn for this final gate.
+Do not replace it with an ad-hoc local review.
+Do not ask the user to manually run `/review` or `/tr`.
+
+Invoke `review` skill with task mode:
 
 ```
 /review task
@@ -250,6 +293,8 @@ Invoke `/review` skill with task mode:
 See `../../review/references/flow.md` for full flow.
 
 Output: Task-level review result.
+
+The same hard constraint applies here: no task completion without a valid external non-Claude review chain.
 
 #### 10.2 Issue Handling
 

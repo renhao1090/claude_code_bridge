@@ -1,6 +1,6 @@
 ---
 name: review
-description: Dual review with Claude and Codex for quality verification. Use for step or task review.
+description: Mandatory review with Claude and an external cross-review chain. Use for step or task review.
 ---
 
 Unified review skill for step-level and task-level review.

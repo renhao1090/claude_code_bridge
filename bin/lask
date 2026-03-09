@@ -101,9 +101,9 @@ def _parse_args(argv: list[str]) -> Tuple[Optional[Path], float, str, bool, Opti
     message = " ".join(parts).strip()
     if timeout is None:
         try:
-            timeout = float(os.environ.get("CCB_SYNC_TIMEOUT", "-1"))
+            timeout = float(os.environ.get("CCB_SYNC_TIMEOUT", "300.0"))
         except Exception:
-            timeout = -1.0
+            timeout = 300.0
     if async_mode:
         timeout = 0.0
     return output, timeout, message, quiet, session_file, async_mode, sync_mode, no_wrap
@@ -158,6 +158,22 @@ def main(argv: list[str]) -> int:
             backend = get_backend_for_session(data) if data else None
             pane_id = get_pane_id_from_session(data) if data else ""
             if backend and pane_id:
+                ready_waiter = getattr(backend, "wait_until_ready_for_input", None)
+                if callable(ready_waiter):
+                    ready_ok, ready_reason = ready_waiter(
+                        pane_id,
+                        timeout_s=float(os.environ.get("CCB_LASKD_SEND_READY_TIMEOUT", "8.0")),
+                        settle_s=float(os.environ.get("CCB_LASKD_SEND_READY_SETTLE", "0.8")),
+                        poll_s=float(os.environ.get("CCB_LASKD_SEND_READY_POLL", "0.25")),
+                        lines=int(os.environ.get("CCB_LASKD_SEND_READY_LINES", "20")),
+                    )
+                    if not ready_ok:
+                        print(
+                            "[ERROR] Claude pane is still busy before sending the next prompt. "
+                            "Wait for the previous turn to settle and retry.",
+                            file=sys.stderr,
+                        )
+                        return EXIT_ERROR
                 # Apply context injection in fallback path (same as daemon path)
                 if not no_wrap:
                     req_id = os.environ.get("CCB_REQ_ID") or make_req_id()

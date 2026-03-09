@@ -329,6 +329,19 @@ def _cursor_from_json(value: Any) -> Cursor | None:
     )
 
 
+def _plan_approval_status(state: dict[str, Any]) -> str:
+    meta = state.get("meta") if isinstance(state.get("meta"), dict) else {}
+    approval = meta.get("planApproval") if isinstance(meta.get("planApproval"), dict) else {}
+    return str(approval.get("status") or "").strip().lower()
+
+
+def _clear_cached_state(path: Path) -> None:
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return
+
+
 def _run_once_locked(
     repo: Path,
     state_path: Path,
@@ -342,6 +355,12 @@ def _run_once_locked(
     state = _load_json(state_path)
     if not state:
         return 0, {"status": "noop", "reason": "no state.json"}
+
+    approval_status = _plan_approval_status(state)
+    if approval_status and approval_status not in {"confirmed", "approved"}:
+        # Clear stale cursor snapshots so the eventual confirmed state re-triggers cleanly.
+        _clear_cached_state(state_file)
+        return 0, {"status": "noop", "reason": "plan_unconfirmed", "planApprovalStatus": approval_status}
 
     pane_id = _get_pane_id(repo)
     if not pane_id:
@@ -365,14 +384,17 @@ def _run_once_locked(
         return 0, {"status": "noop", "reason": "cooldown", "cursor": cursor.to_json()}
 
     should_trigger = False
+    reason = "cursor unchanged"
     if last_cursor is None:
-        should_trigger = trigger_on_missing_state
+        should_trigger = True
+        reason = "initial_state"
     elif cursor != last_cursor:
         should_trigger = True
+        reason = "cursor_changed"
 
     if not should_trigger:
         _atomic_write_json(state_file, {"last_cursor": cursor.to_json(), "task_complete": False, "last_trigger_ts": last_ts})
-        return 0, {"status": "noop", "reason": "cursor unchanged", "cursor": cursor.to_json()}
+        return 0, {"status": "noop", "reason": reason, "cursor": cursor.to_json()}
 
     usage = get_context_percent(repo, context_limit=context_limit)
     do_clear = usage > threshold
@@ -381,7 +403,7 @@ def _run_once_locked(
         state_file,
         {"last_cursor": cursor.to_json(), "task_complete": False, "last_trigger_ts": int(time.time())},
     )
-    return 0, {"status": "triggered", "didClear": do_clear, "contextPercent": usage, "cursor": cursor.to_json()}
+    return 0, {"status": "triggered", "reason": reason, "didClear": do_clear, "contextPercent": usage, "cursor": cursor.to_json()}
 
 
 def run_once(
@@ -443,23 +465,16 @@ def daemon(
 
             if last_mtime is None:
                 last_mtime = stat.st_mtime
-                initial = _load_json(state_path)
-                if initial:
-                    cursor = Cursor.from_state(initial)
-                    _atomic_write_json(
-                        state_file,
-                        {"last_cursor": cursor.to_json(), "task_complete": False, "last_trigger_ts": 0},
-                    )
-                    # Auto-trigger /tr on first state.json detection if work remains
-                    if _has_remaining_work(initial):
-                        usage = get_context_percent(repo, context_limit=context_limit)
-                        do_clear = usage > threshold
-                        _trigger(repo, do_clear=do_clear)
-                        _atomic_write_json(
-                            state_file,
-                            {"last_cursor": cursor.to_json(), "task_complete": False, "last_trigger_ts": int(time.time())},
-                        )
-                        print(json.dumps({"status": "triggered", "reason": "initial_state", "didClear": do_clear, "contextPercent": usage, "cursor": cursor.to_json()}, ensure_ascii=False), flush=True)
+                _code, summary = _run_once_locked(
+                    repo,
+                    state_path,
+                    state_file,
+                    threshold=threshold,
+                    context_limit=context_limit,
+                    trigger_on_missing_state=False,
+                    cooldown_s=cooldown_s,
+                )
+                print(json.dumps(summary, ensure_ascii=False), flush=True)
                 time.sleep(poll_s)
                 continue
 

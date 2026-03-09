@@ -69,13 +69,14 @@ For each reviewer in `crossReviewers`:
 Recommended prompt:
 
 ```bash
-CCB_CALLER=codex ask <provider> --foreground <<'EOF'
+CCB_CALLER=codex ask <provider> --foreground --timeout 300 <<'EOF'
 请使用简体中文作答；如果必须返回 JSON，请保持 JSON 键名为英文，仅将自然语言内容写成中文。
 
 Cross-review this work and return JSON only.
 Assume the previous developer / planner is a junior contributor with a high mistake rate.
 Review skeptically. Do not trust claims of completeness, correctness, or testing without evidence.
 Actively look for missed edge cases, hidden regressions, invalid assumptions, and missing necessary comments.
+Do not ask the user to run `/tr`, `/review`, or any other command. Complete the review now.
 If uncertain, return `FIX`, not `PASS`.
 
 Mode: [step|task]
@@ -98,6 +99,10 @@ Return:
 }
 EOF
 ```
+
+Hard constraint:
+- JSON-only external review MUST still use wrapped `ask`
+- Do NOT add `--no-wrap` unless this flow explicitly requires raw transport for that step
 
 Capture each valid JSON reply into `crossAssessments[]` with its reviewer name.
 

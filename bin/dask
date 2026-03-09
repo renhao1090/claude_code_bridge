@@ -171,9 +171,9 @@ def main(argv: list[str]) -> int:
 
     if timeout is None:
         try:
-            timeout = float(os.environ.get("CCB_SYNC_TIMEOUT", "3600.0"))
+            timeout = float(os.environ.get("CCB_SYNC_TIMEOUT", "300.0"))
         except Exception:
-            timeout = 3600.0
+            timeout = 300.0
 
     try:
         work_dir, _ = resolve_work_dir_with_registry(

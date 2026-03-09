@@ -11,7 +11,8 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from askd.adapters.base import BaseProviderAdapter, ProviderRequest, ProviderResult, QueuedTask
+from askd.adapters.base import BaseProviderAdapter, ProviderRequest, ProviderResult, QueuedTask, should_notify_completion
+from askd.no_wrap import NoWrapCompletionTracker, normalize_json_only_reply, should_accept_nowrap_reply
 from askd_runtime import log_path, write_log
 from ccb_protocol import BEGIN_PREFIX, REQ_ID_PREFIX
 from claude_comm import ClaudeLogReader
@@ -535,6 +536,38 @@ class ClaudeAdapter(BaseProviderAdapter):
                 pass
         state = log_reader.capture_state()
 
+        ready_timeout = float(os.environ.get("CCB_LASKD_SEND_READY_TIMEOUT", "8.0"))
+        ready_settle = float(os.environ.get("CCB_LASKD_SEND_READY_SETTLE", "0.8"))
+        ready_poll = float(os.environ.get("CCB_LASKD_SEND_READY_POLL", "0.25"))
+        ready_lines = int(os.environ.get("CCB_LASKD_SEND_READY_LINES", "20"))
+        ready_reserve = float(os.environ.get("CCB_LASKD_SEND_READY_RESERVE", "1.0"))
+        if deadline is not None:
+            remaining_budget = deadline - time.time() - max(0.0, ready_reserve)
+            if remaining_budget > 0:
+                ready_timeout = min(ready_timeout, remaining_budget)
+            else:
+                ready_timeout = 0.0
+        if ready_timeout > 0:
+            ready_waiter = getattr(backend, "wait_until_ready_for_input", None)
+            if callable(ready_waiter):
+                ready_ok, ready_reason = ready_waiter(
+                    pane_id,
+                    timeout_s=ready_timeout,
+                    settle_s=ready_settle,
+                    poll_s=ready_poll,
+                    lines=ready_lines,
+                )
+                if not ready_ok:
+                    _write_log(f"[ERROR] Claude pane not ready before send req_id={task.req_id} reason={ready_reason}")
+                    return ProviderResult(
+                        exit_code=1,
+                        reply="Claude pane is still busy before sending the next prompt. Wait for the previous turn to settle and retry.",
+                        req_id=task.req_id,
+                        session_key=session_key,
+                        done_seen=False,
+                    )
+                _write_log(f"[INFO] Claude pane ready before send req_id={task.req_id} reason={ready_reason}")
+
         if req.no_wrap:
             prompt = req.message
         else:
@@ -552,9 +585,9 @@ class ClaudeAdapter(BaseProviderAdapter):
     def _finalize_result(self, result: ProviderResult, req: ProviderRequest, task: QueuedTask) -> None:
         _write_log(f"[INFO] done provider=claude req_id={result.req_id} exit={result.exit_code}")
 
-        # Skip completion hook for cancelled tasks
-        if task.cancelled:
-            _write_log(f"[INFO] Task cancelled, skipping completion hook: req_id={task.req_id}")
+        if not should_notify_completion(req, task):
+            reason = "cancelled" if task.cancelled else "foreground_request"
+            _write_log(f"[INFO] Skipping completion hook ({reason}): req_id={task.req_id}")
             return
 
         _write_log(f"[INFO] notify_completion caller={req.caller} done_seen={result.done_seen} email_req_id={req.email_req_id}")
@@ -608,15 +641,102 @@ class ClaudeAdapter(BaseProviderAdapter):
         anchor_collect_grace = min(deadline, time.time() + 2.0) if deadline else (time.time() + 2.0)
         rebounded = False
         tail_bytes = int(os.environ.get("CCB_LASKD_REBIND_TAIL_BYTES", str(2 * 1024 * 1024)))
+        completion_grace_s = float(
+            os.environ.get("CCB_LASKD_COMPLETION_GRACE", os.environ.get("CCB_ASKD_COMPLETION_GRACE", "3.0"))
+        )
+        completion_grace_deadline = (
+            deadline + max(0.0, completion_grace_s)
+            if deadline is not None
+            else None
+        )
+        no_wrap_idle_timeout = float(os.environ.get("CCB_LASKD_NO_WRAP_IDLE_TIMEOUT", "5.0"))
+        no_wrap_tracker = NoWrapCompletionTracker(req.message, no_wrap_idle_timeout)
         pane_check_interval = float(os.environ.get("CCB_LASKD_PANE_CHECK_INTERVAL", "2.0"))
         last_pane_check = time.time()
 
+        def _consume_events(events: list[tuple[str, str]], *, force_collect: bool = False) -> None:
+            nonlocal anchor_seen, anchor_ms, done_seen, done_ms
+
+            if not events:
+                combined = "\n".join(chunks)
+                if req.no_wrap and no_wrap_tracker.observe(combined):
+                    _write_log(
+                        f"[WARN] Claude no-wrap reply idle for {no_wrap_idle_timeout}s without protocol markers, "
+                        f"accepting as complete req_id={task.req_id}"
+                    )
+                    done_seen = True
+                    done_ms = _now_ms() - started_ms
+                return
+
+            for role, text in events:
+                if role == "user":
+                    if f"{REQ_ID_PREFIX} {task.req_id}" in text:
+                        anchor_seen = True
+                        if anchor_ms is None:
+                            anchor_ms = _now_ms() - started_ms
+                    continue
+                if role != "assistant":
+                    continue
+                if (not req.no_wrap) and (not anchor_seen) and (not force_collect) and time.time() < anchor_collect_grace:
+                    continue
+                chunks.append(text)
+                combined = "\n".join(chunks)
+                if req.no_wrap:
+                    if should_accept_nowrap_reply(req.message, combined):
+                        _write_log(
+                            f"[INFO] Claude no-wrap reply accepted via valid JSON payload req_id={task.req_id}"
+                        )
+                        done_seen = True
+                        done_ms = _now_ms() - started_ms
+                        break
+                    continue
+                if is_done_text(combined, task.req_id):
+                    done_seen = True
+                    done_ms = _now_ms() - started_ms
+                    break
+
+        def _attempt_deadline_recovery(*, allow_rebind: bool) -> bool:
+            nonlocal fallback_scan, log_reader, rebounded, state
+
+            extra_events, state = log_reader.wait_for_events(state, 0.0)
+            _consume_events(extra_events, force_collect=True)
+            if done_seen:
+                return True
+
+            if not allow_rebind:
+                return False
+
+            rebound_reader = ClaudeLogReader(work_dir=Path(session.work_dir), use_sessions_index=False)
+            rebound_state = _tail_state_for_log(rebound_reader.current_session_path(), tail_bytes=tail_bytes)
+            rebound_events, rebound_state = rebound_reader.wait_for_events(rebound_state, 0.0)
+            fallback_scan = True
+            rebounded = True
+            if rebound_events:
+                log_reader = rebound_reader
+                state = rebound_state
+            _consume_events(rebound_events, force_collect=True)
+            if done_seen:
+                _write_log(f"[INFO] Claude completion recovered from log tail req_id={task.req_id}")
+            return done_seen
+
         while True:
+            if task.cancel_event and task.cancel_event.is_set():
+                _write_log(f"[INFO] Task cancelled during wait loop: req_id={task.req_id}")
+                break
+
             if deadline is not None:
                 remaining = deadline - time.time()
                 if remaining <= 0:
-                    break
-                wait_step = min(remaining, 0.5)
+                    if _attempt_deadline_recovery(allow_rebind=not rebounded):
+                        break
+                    if completion_grace_deadline is None:
+                        break
+                    grace_remaining = completion_grace_deadline - time.time()
+                    if grace_remaining <= 0:
+                        break
+                    wait_step = min(grace_remaining, 0.25)
+                else:
+                    wait_step = min(remaining, 0.5)
             else:
                 wait_step = 0.5
 
@@ -641,7 +761,10 @@ class ClaudeAdapter(BaseProviderAdapter):
 
             events, state = log_reader.wait_for_events(state, wait_step)
             if not events:
-                if (not rebounded) and (not anchor_seen) and time.time() >= anchor_grace_deadline:
+                _consume_events(events)
+                if done_seen:
+                    break
+                if (not rebounded) and (not anchor_seen) and (not chunks) and time.time() >= anchor_grace_deadline:
                     log_reader = ClaudeLogReader(work_dir=Path(session.work_dir), use_sessions_index=False)
                     log_hint = log_reader.current_session_path()
                     state = _tail_state_for_log(log_hint, tail_bytes=tail_bytes)
@@ -649,29 +772,18 @@ class ClaudeAdapter(BaseProviderAdapter):
                     rebounded = True
                 continue
 
-            for role, text in events:
-                if role == "user":
-                    if f"{REQ_ID_PREFIX} {task.req_id}" in text:
-                        anchor_seen = True
-                        if anchor_ms is None:
-                            anchor_ms = _now_ms() - started_ms
-                    continue
-                if role != "assistant":
-                    continue
-                if (not anchor_seen) and time.time() < anchor_collect_grace:
-                    continue
-                chunks.append(text)
-                combined = "\n".join(chunks)
-                if is_done_text(combined, task.req_id):
-                    done_seen = True
-                    done_ms = _now_ms() - started_ms
-                    break
-
+            _consume_events(events)
             if done_seen:
                 break
 
+        if not done_seen:
+            _attempt_deadline_recovery(allow_rebind=True)
+
         combined = "\n".join(chunks)
         final_reply = extract_reply_for_req(combined, task.req_id)
+        normalized_reply = normalize_json_only_reply(req.message, final_reply)
+        if normalized_reply is not None:
+            final_reply = normalized_reply
 
         result = ProviderResult(
             exit_code=0 if done_seen else 2,

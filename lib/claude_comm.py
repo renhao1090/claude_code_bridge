@@ -727,7 +727,7 @@ class ClaudeCommunicator:
         self.pane_id = get_pane_id_from_session(self.session_info) or ""
         self.pane_title_marker = self.session_info.get("pane_title_marker") or ""
         self.backend = get_backend_for_session(self.session_info)
-        self.timeout = int(os.environ.get("CLAUDE_SYNC_TIMEOUT", os.environ.get("CCB_SYNC_TIMEOUT", "3600")))
+        self.timeout = int(os.environ.get("CLAUDE_SYNC_TIMEOUT", os.environ.get("CCB_SYNC_TIMEOUT", "300")))
         self.marker_prefix = "lask"
         self.project_session_file = self.session_info.get("_session_file")
 
@@ -827,6 +827,20 @@ class ClaudeCommunicator:
     def _send_via_terminal(self, content: str) -> bool:
         if not self.backend or not self.pane_id:
             raise RuntimeError("Terminal session not configured")
+        ready_waiter = getattr(self.backend, "wait_until_ready_for_input", None)
+        if callable(ready_waiter):
+            ready_ok, ready_reason = ready_waiter(
+                self.pane_id,
+                timeout_s=float(os.environ.get("CCB_LASKD_SEND_READY_TIMEOUT", "8.0")),
+                settle_s=float(os.environ.get("CCB_LASKD_SEND_READY_SETTLE", "0.8")),
+                poll_s=float(os.environ.get("CCB_LASKD_SEND_READY_POLL", "0.25")),
+                lines=int(os.environ.get("CCB_LASKD_SEND_READY_LINES", "20")),
+            )
+            if not ready_ok:
+                raise RuntimeError(
+                    "Claude pane is still busy before sending the next prompt "
+                    f"({ready_reason}). Wait for the previous turn to settle and retry."
+                )
         self.backend.send_text(self.pane_id, content)
         return True
 

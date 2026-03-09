@@ -10,7 +10,8 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from askd.adapters.base import BaseProviderAdapter, ProviderRequest, ProviderResult, QueuedTask
+from askd.adapters.base import BaseProviderAdapter, ProviderRequest, ProviderResult, QueuedTask, should_notify_completion
+from askd.no_wrap import NoWrapCompletionTracker, normalize_json_only_reply, should_accept_nowrap_reply
 from askd_runtime import log_path, write_log
 from ccb_protocol import REQ_ID_PREFIX, is_done_text, strip_done_text, extract_reply_for_req, wrap_codex_prompt
 from caskd_session import CodexProjectSession, compute_session_key, load_project_session
@@ -99,7 +100,10 @@ class CodexAdapter(BaseProviderAdapter):
                 done_seen=False,
             )
 
-        prompt = wrap_codex_prompt(req.message, task.req_id)
+        if req.no_wrap:
+            prompt = req.message
+        else:
+            prompt = wrap_codex_prompt(req.message, task.req_id)
         preferred_log = session.codex_session_path or None
         codex_session_id = session.codex_session_id or None
         reader = CodexLogReader(
@@ -122,6 +126,10 @@ class CodexAdapter(BaseProviderAdapter):
         idle_timeout = float(os.environ.get("CCB_CASKD_IDLE_TIMEOUT", "8.0"))
         _last_reply_snapshot = ""
         _last_reply_changed_at = time.time()
+        no_wrap_idle_timeout = float(
+            os.environ.get("CCB_CASKD_NO_WRAP_IDLE_TIMEOUT", os.environ.get("CCB_ASKD_NO_WRAP_IDLE_TIMEOUT", "5.0"))
+        )
+        no_wrap_tracker = NoWrapCompletionTracker(req.message, no_wrap_idle_timeout)
 
         anchor_grace_deadline = min(deadline, time.time() + 1.5) if deadline else (time.time() + 1.5)
         anchor_collect_grace = min(deadline, time.time() + 2.0) if deadline else (time.time() + 2.0)
@@ -184,7 +192,13 @@ class CodexAdapter(BaseProviderAdapter):
                 # Don't set rebounded=True to allow further rebinds if needed
 
             # Force rebind at grace deadline even if we have stale events
-            if (not rebounded) and (not anchor_seen) and time.time() >= anchor_grace_deadline and codex_session_id:
+            if (
+                (not rebounded)
+                and (not anchor_seen)
+                and ((not req.no_wrap) or (not chunks))
+                and time.time() >= anchor_grace_deadline
+                and codex_session_id
+            ):
                 _write_log(f"[WARN] Anchor not seen by grace deadline, forcing rebind: req_id={task.req_id}")
                 codex_session_id = None
                 reader = CodexLogReader(log_path=preferred_log, session_id_filter=None, work_dir=Path(session.work_dir))
@@ -195,6 +209,16 @@ class CodexAdapter(BaseProviderAdapter):
                 continue
 
             if event is None:
+                if req.no_wrap:
+                    combined = "\n".join(chunks)
+                    if no_wrap_tracker.observe(combined):
+                        _write_log(
+                            f"[WARN] Codex no-wrap reply idle for {no_wrap_idle_timeout}s without protocol markers, "
+                            f"accepting as complete req_id={task.req_id}"
+                        )
+                        done_seen = True
+                        done_ms = _now_ms() - started_ms
+                        break
                 continue
 
             role, text = event
@@ -210,11 +234,18 @@ class CodexAdapter(BaseProviderAdapter):
 
             # Use grace window: allow collecting after grace period even without anchor
             # (but prefer waiting for anchor during grace period)
-            if (not anchor_seen) and time.time() < anchor_collect_grace:
+            if (not req.no_wrap) and (not anchor_seen) and time.time() < anchor_collect_grace:
                 continue
 
             chunks.append(text)
             combined = "\n".join(chunks)
+            if req.no_wrap:
+                if should_accept_nowrap_reply(req.message, combined):
+                    _write_log(f"[INFO] Codex no-wrap reply accepted via valid JSON payload req_id={task.req_id}")
+                    done_seen = True
+                    done_ms = _now_ms() - started_ms
+                    break
+                continue
             if is_done_text(combined, task.req_id):
                 done_seen = True
                 done_ms = _now_ms() - started_ms
@@ -234,12 +265,15 @@ class CodexAdapter(BaseProviderAdapter):
                 break
 
         combined = "\n".join(chunks)
-        reply = extract_reply_for_req(combined, task.req_id)
+        reply = combined.strip() if req.no_wrap else extract_reply_for_req(combined, task.req_id)
+        normalized_reply = normalize_json_only_reply(req.message, reply)
+        if normalized_reply is not None:
+            reply = normalized_reply
 
         # Fallback: if timeout but we have a reply with any CCB_DONE marker,
         # accept it even if req_id doesn't match (degraded completion detection)
         degraded_completion = False
-        if not done_seen and combined and "CCB_DONE:" in combined:
+        if (not req.no_wrap) and (not done_seen) and combined and "CCB_DONE:" in combined:
             _write_log(f"[WARN] Found CCB_DONE but req_id mismatch for req_id={task.req_id}")
             # Extract the mismatched req_id for logging
             for line in combined.splitlines():
@@ -279,14 +313,12 @@ class CodexAdapter(BaseProviderAdapter):
             f"anchor={result.anchor_seen} done={result.done_seen}"
         )
 
-        # Skip completion hook for cancelled tasks
-        if task.cancelled:
-            _write_log(f"[INFO] Task cancelled, skipping completion hook: req_id={task.req_id}")
+        if not should_notify_completion(req, task):
+            reason = "cancelled" if task.cancelled else "foreground_request"
+            _write_log(f"[INFO] Skipping completion hook ({reason}): req_id={task.req_id}")
             return result
 
-        # Log caller info before notify_completion
         _write_log(f"[INFO] notify_completion caller={req.caller} done_seen={done_seen}")
-
         notify_completion(
             provider="codex",
             output_file=req.output_path,

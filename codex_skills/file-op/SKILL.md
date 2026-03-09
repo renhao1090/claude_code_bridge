@@ -28,10 +28,11 @@ Input: `plan` object with taskName, objective, context, constraints, steps[], fi
 
 Actions:
 1. Create `.ccb/` directory if not exists
-2. Build `state.json` from plan:
+2. Build `state.json` from plan, preserving `plan.meta` when provided (including `roles`, `roleChains`, `roleRuntime`, and `planApproval`):
    ```json
    {
      "taskName": plan.taskName,
+     "meta": plan.meta,
      "objective": plan.objective,
      "context": plan.context,
      "constraints": plan.constraints,
@@ -51,12 +52,13 @@ Input: `path` (default `.ccb/state.json`), `maxAttempts` (default 2)
 Actions:
 1. Read `.ccb/state.json`
 2. If file missing → return fail status with "No plan. Use /tp first."
-3. Validate `current` pointer
-4. If `current.type == "none"` → return ok with taskComplete flag
-5. Get current step/substep, check attempts < maxAttempts
-6. If attempts exceeded → return fail with "Max attempts exceeded"
-7. Increment attempts, write back `.ccb/state.json`
-8. Return ok with `data.state` (current pointer) and `data.stepContext` (step title, objective, relevant info)
+3. If `meta.planApproval.status` exists and is not `"confirmed"` → return fail status with "Plan draft not confirmed. Use /tp confirm first."
+4. Validate `current` pointer
+5. If `current.type == "none"` → return ok with taskComplete flag
+6. Get current step/substep, check attempts < maxAttempts
+7. If attempts exceeded → return fail with "Max attempts exceeded"
+8. Increment attempts, write back `.ccb/state.json`
+9. Return ok with `data.state` (current pointer) and `data.stepContext` (step title, objective, relevant info)
 
 ### `autoflow_state_apply_split`
 

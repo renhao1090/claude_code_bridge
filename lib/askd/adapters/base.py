@@ -24,6 +24,7 @@ class ProviderRequest:
     output_path: Optional[str] = None
     req_id: Optional[str] = None
     no_wrap: bool = False
+    notify_completion: bool = True
     # Email-related fields for email caller
     email_req_id: str = ""
     email_msg_id: str = ""
@@ -78,6 +79,13 @@ class BaseProviderAdapter(ABC):
     def key(self) -> str:
         """Provider key (e.g., 'codex', 'gemini', 'opencode', 'droid', 'claude')."""
         ...
+
+
+def should_notify_completion(req: ProviderRequest, task: QueuedTaskLike) -> bool:
+    """Return whether the completion hook should notify the caller."""
+    if getattr(task, "cancelled", False):
+        return False
+    return bool(req.notify_completion)
 
     @property
     @abstractmethod

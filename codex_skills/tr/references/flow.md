@@ -5,22 +5,36 @@ Execute the current step while Codex coordinates implementation, review, testing
 **File formats**: See `~/.codex/skills/docs/formats.md`
 **Protocol**: See `~/.codex/skills/docs/protocol.md`
 
+## Language Rule
+
+- Unless the user explicitly requests another language, all visible replies, progress updates, summaries, final handoff text, and visible reasoning notes in `/tr` MUST use **简体中文**
+- Do not switch to English for execution summaries, step completion notices, blocker messages, or final review handoff text
+- If a sub-step requires JSON-only output, keep JSON keys in English and use Chinese only in human-readable string values where allowed
+
+## Comment Rule
+
+- `/tr` 产生的任何代码都必须有**足够的必要注释**
+- 注释应优先解释为什么这样做、关键约束、不变量、状态流转、边界条件、兼容性/降级原因、以及维护者不易直接看懂的意图
+- 不要用注释重复显而易见的代码；但如果缺少说明会让 reviewer 或后续维护者需要重新推导逻辑，就必须补上
+- 代码缺少必要注释时，当前步骤应视为**未完成**
+
 ---
 
 ## Execution Flow
 
-**Auto-loop daemon**: `/tp` should try to start it via `bash ~/.codex/skills/tr/scripts/autoloop.sh start`. `/tr` should assume it may already be running; finalize logic must not break it.
+**Auto-loop daemon**: only a **confirmed** `/tp` flow should try to start it via `bash ~/.codex/skills/tr/scripts/autoloop.sh start`. Draft-only `/tp` must not start it. `/tr` should assume it may already be running; finalize logic must not break it.
 
 ### 1. Sync Current State
 
 Codex reads `.ccb/state.json` directly and performs preflight:
 
 1. If the file is missing → show `No plan. Use /tp first.` and stop
-2. Validate `current`
-3. If `current.type == "none"` → task is already complete; jump to Final Review / Summary handling
-4. Enforce attempt limit on the current step (default max 2)
-5. If proceeding, increment `attempts` and persist back to `.ccb/state.json`
-6. Build a compact `stepContext` for design:
+2. If `meta.planApproval.status` exists and is not `"confirmed"` → show `Plan draft not confirmed. Use /tp confirm first.` and stop
+3. Validate `current`
+4. If `current.type == "none"` → task is already complete; jump to Final Review / Summary handling
+5. Enforce attempt limit on the current step (default max 2)
+6. If proceeding, increment `attempts` and persist back to `.ccb/state.json`
+7. Build a compact `stepContext` for design:
    - current step title
    - current substep title (if any)
    - task goal
@@ -63,6 +77,9 @@ Produce a compact JSON plan:
 }
 ```
 
+Design requirement:
+- While planning the step, explicitly account for where necessary comments must be added in the implementation
+
 #### 2.2 Optional Designer Pass
 
 If `designer != codex`, request an independent step design from that provider using a direct foreground `ask` call.
@@ -70,10 +87,11 @@ If `designer != codex`, request an independent step design from that provider us
 Recommended prompt:
 
 ```bash
-CCB_CALLER=codex ask <designer> --foreground <<'EOF'
+CCB_CALLER=codex ask <designer> --foreground --timeout 300 <<'EOF'
 请使用简体中文作答；如果必须返回 JSON，请保持 JSON 键名为英文，仅将自然语言内容写成中文。
 
 Independent step design. Return JSON only.
+The eventual implementation must include sufficient necessary comments for non-obvious logic, invariants, state transitions, edge cases, and maintenance-critical constraints.
 
 Step: [title]
 Task goal: [goal]
@@ -92,6 +110,10 @@ Return:
 }
 EOF
 ```
+
+Hard constraint:
+- Even when the external designer must return JSON only, keep this as wrapped `ask`
+- Do NOT add `--no-wrap` unless this flow explicitly requires raw transport for that step
 
 If the external response is unavailable or invalid, continue with Codex design only and record that downgrade.
 
@@ -136,10 +158,15 @@ Comment requirement:
 - Prefer comments that explain **why** or important constraints, not comments that merely restate obvious code
 - Keep public interfaces, complex helpers, and workflow glue understandable to a future maintainer without re-deriving intent from scratch
 - If the touched code is already comment-free and straightforward, do not add noise; add comments where lack of explanation would slow down maintenance or review
+- Treat missing necessary comments as unfinished work, not as an optional polish item
 
 ### 5. Review
 
-Run `/review` in `step` mode using:
+You MUST load and execute the `review` skill in the same turn for this subphase.
+Do not replace it with an ad-hoc local review.
+Do not ask the user to manually run `/review` or `/tr`.
+
+Run `review` in `step` mode using:
 - `target`: current step title
 - `doneConditions`: merged step conditions
 - `changedFiles`: files changed during execution
@@ -203,7 +230,11 @@ If the verdict is `BLOCKED`:
 
 Triggered when `current.type == "none"`.
 
-Run `/review` in `task` mode using:
+You MUST load and execute the `review` skill in the same turn for this final gate.
+Do not replace it with an ad-hoc local review.
+Do not ask the user to manually run `/review` or `/tr`.
+
+Run `review` in `task` mode using:
 - `target`: `state.json.taskName`
 - `doneConditions`: `state.json.finalDone`
 - `changedFiles`: all files changed during the task

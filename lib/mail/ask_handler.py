@@ -216,7 +216,7 @@ class AskHandler:
         # Reply will be sent via completion hook with CCB_CALLER=email
         try:
             result = subprocess.run(
-                [ask_cmd, provider, "-t", "3600"],
+                [ask_cmd, provider, "-t", "300"],
                 cwd=work_dir,
                 env=env,
                 input=message,

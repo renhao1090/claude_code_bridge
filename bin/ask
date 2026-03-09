@@ -162,6 +162,8 @@ def _send_via_unified_daemon(
     timeout: float,
     no_wrap: bool,
     caller: str,
+    *,
+    notify_completion: bool,
 ) -> int:
     """Send request via unified askd daemon with auto-start retry."""
     import json
@@ -210,6 +212,7 @@ def _send_via_unified_daemon(
         "message": message,
         "no_wrap": no_wrap,
         "caller": caller,
+        "notify_completion": notify_completion,
     }
 
     # Pass email-related env vars for email caller
@@ -331,7 +334,7 @@ def _usage() -> None:
     print("", file=sys.stderr)
     print("Options:", file=sys.stderr)
     print("  -h, --help              Show this help message", file=sys.stderr)
-    print("  -t, --timeout SECONDS   Request timeout (default: 3600)", file=sys.stderr)
+    print("  -t, --timeout SECONDS   Request timeout (default: 300)", file=sys.stderr)
     print("  --notify                Sync send, no wait for reply (for notifications)", file=sys.stderr)
     print("  --foreground            Run in foreground (no nohup/background)", file=sys.stderr)
     print("  --background            Force background mode", file=sys.stderr)
@@ -358,7 +361,10 @@ def main(argv: list[str]) -> int:
     daemon_cmd = PROVIDER_DAEMONS[provider]
 
     # Parse remaining arguments
-    timeout: float = 3600.0
+    try:
+        timeout = float(os.environ.get("CCB_SYNC_TIMEOUT", "300.0"))
+    except Exception:
+        timeout = 300.0
     notify_mode = False
     no_wrap = False
     foreground_mode = _default_foreground()
@@ -432,7 +438,14 @@ def main(argv: list[str]) -> int:
     if foreground_mode:
         if _use_unified_daemon():
             caller = _require_caller()
-            return _send_via_unified_daemon(provider, message, timeout, no_wrap, caller)
+            return _send_via_unified_daemon(
+                provider,
+                message,
+                timeout,
+                no_wrap,
+                caller,
+                notify_completion=False,
+            )
         else:
             cmd = [daemon_cmd, "--sync", "--timeout", str(timeout)]
             if no_wrap and provider == "claude":

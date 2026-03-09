@@ -10,7 +10,8 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from askd.adapters.base import BaseProviderAdapter, ProviderRequest, ProviderResult, QueuedTask
+from askd.adapters.base import BaseProviderAdapter, ProviderRequest, ProviderResult, QueuedTask, should_notify_completion
+from askd.no_wrap import NoWrapCompletionTracker, normalize_json_only_reply, should_accept_nowrap_reply
 from askd_runtime import log_path, write_log
 from completion_hook import notify_completion
 from env_utils import env_bool
@@ -141,7 +142,10 @@ class OpenCodeAdapter(BaseProviderAdapter):
         except Exception:
             pass
 
-        prompt = wrap_opencode_prompt(req.message, task.req_id)
+        if req.no_wrap:
+            prompt = req.message
+        else:
+            prompt = wrap_opencode_prompt(req.message, task.req_id)
         backend.send_text(pane_id, prompt)
 
         # Async mode: timeout_s == 0 means fire-and-forget
@@ -161,6 +165,10 @@ class OpenCodeAdapter(BaseProviderAdapter):
         done_ms: Optional[int] = None
 
         pane_check_interval = float(os.environ.get("CCB_OASKD_PANE_CHECK_INTERVAL", "2.0"))
+        no_wrap_idle_timeout = float(
+            os.environ.get("CCB_OASKD_NO_WRAP_IDLE_TIMEOUT", os.environ.get("CCB_ASKD_NO_WRAP_IDLE_TIMEOUT", "5.0"))
+        )
+        no_wrap_tracker = NoWrapCompletionTracker(req.message, no_wrap_idle_timeout)
         last_pane_check = time.time()
 
         while True:
@@ -195,20 +203,40 @@ class OpenCodeAdapter(BaseProviderAdapter):
 
             reply, state = log_reader.wait_for_message(state, wait_step)
             if not reply:
+                if req.no_wrap:
+                    combined = "\n".join(chunks)
+                    if no_wrap_tracker.observe(combined):
+                        _write_log(
+                            f"[WARN] OpenCode no-wrap reply idle for {no_wrap_idle_timeout}s without protocol markers, "
+                            f"accepting as complete req_id={task.req_id}"
+                        )
+                        done_seen = True
+                        done_ms = _now_ms() - started_ms
+                        break
                 continue
             chunks.append(reply)
             combined = "\n".join(chunks)
+            if req.no_wrap:
+                if should_accept_nowrap_reply(req.message, combined):
+                    _write_log(f"[INFO] OpenCode no-wrap reply accepted via valid JSON payload req_id={task.req_id}")
+                    done_seen = True
+                    done_ms = _now_ms() - started_ms
+                    break
+                continue
             if is_done_text(combined, task.req_id):
                 done_seen = True
                 done_ms = _now_ms() - started_ms
                 break
 
         combined = "\n".join(chunks)
-        final_reply = strip_done_text(combined, task.req_id)
+        final_reply = combined.strip() if req.no_wrap else strip_done_text(combined, task.req_id)
+        normalized_reply = normalize_json_only_reply(req.message, final_reply)
+        if normalized_reply is not None:
+            final_reply = normalized_reply
 
         # Fallback: if timeout but we have a reply with any CCB_DONE marker,
         # accept it even if req_id doesn't match (degraded completion detection)
-        if not done_seen and chunks and "CCB_DONE:" in combined:
+        if (not req.no_wrap) and (not done_seen) and chunks and "CCB_DONE:" in combined:
             _write_log(f"[WARN] Found CCB_DONE but req_id mismatch for req_id={task.req_id}")
             # Extract the mismatched req_id for logging
             for line in combined.splitlines():
@@ -222,8 +250,7 @@ class OpenCodeAdapter(BaseProviderAdapter):
             else:
                 _write_log(f"[WARN] Degraded completion rejected: empty reply for req_id={task.req_id}")
 
-        # Skip completion hook for cancelled tasks
-        if not task.cancelled:
+        if should_notify_completion(req, task):
             notify_completion(
                 provider="opencode",
                 output_file=req.output_path,
@@ -237,7 +264,8 @@ class OpenCodeAdapter(BaseProviderAdapter):
                 work_dir=req.work_dir,
             )
         else:
-            _write_log(f"[INFO] Task cancelled, skipping completion hook: req_id={task.req_id}")
+            reason = "cancelled" if task.cancelled else "foreground_request"
+            _write_log(f"[INFO] Skipping completion hook ({reason}): req_id={task.req_id}")
 
         result = ProviderResult(
             exit_code=0 if done_seen else 2,

@@ -556,7 +556,7 @@ class DroidCommunicator:
         self.pane_id = get_pane_id_from_session(self.session_info) or ""
         self.pane_title_marker = self.session_info.get("pane_title_marker") or ""
         self.backend = get_backend_for_session(self.session_info)
-        self.timeout = int(os.environ.get("DROID_SYNC_TIMEOUT", os.environ.get("CCB_SYNC_TIMEOUT", "3600")))
+        self.timeout = int(os.environ.get("DROID_SYNC_TIMEOUT", os.environ.get("CCB_SYNC_TIMEOUT", "300")))
         self.marker_prefix = "dask"
         self.project_session_file = self.session_info.get("_session_file")
 

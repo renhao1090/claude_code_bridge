@@ -342,6 +342,128 @@ class TerminalBackend(ABC):
     @abstractmethod
     def create_pane(self, cmd: str, cwd: str, direction: str = "right", percent: int = 50, parent_pane: Optional[str] = None) -> str: ...
 
+    def get_text(self, pane_id: str, lines: int = 20) -> Optional[str]:
+        return None
+
+    def get_pane_title(self, pane_id: str) -> Optional[str]:
+        return None
+
+    def wait_until_ready_for_input(
+        self,
+        pane_id: str,
+        *,
+        timeout_s: float = 8.0,
+        settle_s: float = 0.8,
+        poll_s: float = 0.25,
+        lines: int = 20,
+    ) -> tuple[bool, str]:
+        return _wait_until_pane_ready_for_input(
+            self,
+            pane_id,
+            timeout_s=timeout_s,
+            settle_s=settle_s,
+            poll_s=poll_s,
+            lines=lines,
+        )
+
+
+_PANE_BUSY_TITLE_RE = re.compile(r"^(?:[⠂⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏✻*])\s*claude code\b", re.IGNORECASE)
+_PANE_IDLE_TITLE_RE = re.compile(r"^◇\s*claude code\b", re.IGNORECASE)
+_PANE_BUSY_TEXT_PATTERNS = [
+    re.compile(r"\bcooked for \d+s\b", re.IGNORECASE),
+    re.compile(r"\besc(?:ape)?\s+to\s+interrupt\b", re.IGNORECASE),
+    re.compile(r"按\s*esc.*中断", re.IGNORECASE),
+]
+_PANE_VOLATILE_TEXT_PATTERNS = [
+    (re.compile(r"\bcooked for \d+s\b", re.IGNORECASE), "cooked for <n>s"),
+]
+
+
+def _normalize_pane_snapshot(text: str) -> str:
+    current = text or ""
+    for pattern, replacement in _PANE_VOLATILE_TEXT_PATTERNS:
+        current = pattern.sub(replacement, current)
+    lines = [line.rstrip() for line in current.splitlines()]
+    if len(lines) > 20:
+        lines = lines[-20:]
+    return "\n".join(lines).strip()
+
+
+def _pane_looks_busy(title: str, text: str) -> bool:
+    if _PANE_BUSY_TITLE_RE.search(title or ""):
+        return True
+    if _PANE_IDLE_TITLE_RE.search(title or ""):
+        return False
+    haystack = text or ""
+    return any(pattern.search(haystack) for pattern in _PANE_BUSY_TEXT_PATTERNS)
+
+
+def _wait_until_pane_ready_for_input(
+    backend: TerminalBackend,
+    pane_id: str,
+    *,
+    timeout_s: float,
+    settle_s: float,
+    poll_s: float,
+    lines: int,
+) -> tuple[bool, str]:
+    if not pane_id:
+        return False, "missing_pane_id"
+
+    timeout_s = max(0.0, float(timeout_s))
+    settle_s = max(0.0, float(settle_s))
+    poll_s = max(0.05, float(poll_s))
+    deadline = time.time() + timeout_s
+    last_snapshot: Optional[tuple[str, str]] = None
+    stable_since: Optional[float] = None
+    saw_busy = False
+
+    while True:
+        try:
+            if not backend.is_alive(pane_id):
+                return False, "pane_dead"
+        except Exception:
+            return False, "pane_dead"
+
+        title = ""
+        text = ""
+        try:
+            pane_title = backend.get_pane_title(pane_id)
+            title = str(pane_title or "")
+        except Exception:
+            title = ""
+        try:
+            pane_text = backend.get_text(pane_id, lines=lines)
+            text = str(pane_text or "")
+        except Exception:
+            text = ""
+
+        if not title and not text:
+            return True, "no_probe_signal"
+
+        busy = _pane_looks_busy(title, text)
+        if busy:
+            saw_busy = True
+            stable_since = None
+        else:
+            snapshot = (_normalize_pane_snapshot(title), _normalize_pane_snapshot(text))
+            now = time.time()
+            if snapshot == last_snapshot:
+                if stable_since is None:
+                    stable_since = now
+                if now - stable_since >= settle_s:
+                    return True, "stable_idle"
+            else:
+                stable_since = now
+            last_snapshot = snapshot
+
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            if saw_busy:
+                return False, "busy_timeout"
+            return True, "best_effort_timeout"
+        time.sleep(min(poll_s, remaining))
+
 
 class TmuxBackend(TerminalBackend):
     """
@@ -615,6 +737,15 @@ class TmuxBackend(TerminalBackend):
     # Keep compatibility with existing daemon code
     def get_text(self, pane_id: str, lines: int = 20) -> Optional[str]:
         return self.get_pane_content(pane_id, lines=lines)
+
+    def get_pane_title(self, pane_id: str) -> Optional[str]:
+        if not pane_id:
+            return None
+        cp = self._tmux_run(["display-message", "-p", "-t", pane_id, "#{pane_title}"], capture=True, timeout=1.0)
+        if cp.returncode != 0:
+            return None
+        title = (cp.stdout or "").strip()
+        return title or None
 
     def is_pane_alive(self, pane_id: str) -> bool:
         if not pane_id:
@@ -1168,6 +1299,24 @@ class WeztermBackend(TerminalBackend):
             return text
         except Exception:
             return None
+
+    def get_pane_title(self, pane_id: str) -> Optional[str]:
+        panes = self._list_panes()
+        if panes is None:
+            return None
+        target = str(pane_id)
+        for pane in panes:
+            if str(pane.get("pane_id")) == target:
+                title = str(pane.get("title") or "").strip()
+                return title or None
+        resolved = self._pane_id_by_title_marker(panes, target)
+        if not resolved:
+            return None
+        for pane in panes:
+            if str(pane.get("pane_id")) == str(resolved):
+                title = str(pane.get("title") or "").strip()
+                return title or None
+        return None
 
     def send_key(self, pane_id: str, key: str) -> bool:
         """Send a special key (e.g., 'Escape', 'Enter') to pane."""

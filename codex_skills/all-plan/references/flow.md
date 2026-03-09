@@ -16,6 +16,20 @@ Planning skill using abstract roles resolved from runtime role files first, then
 From `$ARGUMENTS`:
 - `requirement`: User's initial requirement or feature request
 - `context`: Optional project context or constraints
+- optional control headers for embedded mode:
+  - `MODE: draft_only`
+  - `CALLER: tp`
+
+Mode rules:
+- Default mode is `standalone`
+- If `$ARGUMENTS` contains `MODE: draft_only`, switch to `draft_only`
+- `draft_only` means:
+  - return the full planning result to the caller
+  - **MUST NOT** write `plans/*`
+  - **MUST NOT** write `.ccb/*`
+  - **MUST NOT** edit implementation/source files
+  - **MUST NOT** start execution or suggest that implementation has already begun
+- In any mode, `all-plan` is a planning skill only; it must never edit business code
 
 ---
 
@@ -241,7 +255,7 @@ For each provider in the resolved inspiration chain:
 Recommended prompt:
 
 ```bash
-CCB_CALLER=codex ask <inspiration-provider> --foreground <<'EOF'
+CCB_CALLER=codex ask <inspiration-provider> --foreground --timeout 300 <<'EOF'
 请使用简体中文作答。
 
 You are a creative brainstorming partner. Based on this design brief, provide INSPIRATION and CREATIVE IDEAS — not a full implementation plan.
@@ -368,7 +382,7 @@ Reviewer stance:
 Run a direct foreground shell call to each reviewer in order (NOT the `/ask` skill; `/ask` is async and would end the turn). If the resolved reviewer provider is the current host, perform the review locally instead of recursively calling yourself:
 
 ```bash
-CCB_CALLER=codex ask <reviewer-provider> --foreground <<'EOF'
+CCB_CALLER=codex ask <reviewer-provider> --foreground --timeout 300 <<'EOF'
 [PLAN REVIEW REQUEST]
 请使用简体中文作答；如果必须返回 JSON，请保持 JSON 键名为英文，仅将自然语言内容写成中文。
 
@@ -482,7 +496,12 @@ Addressed Issues:
 
 ### Phase 5: Final Output
 
-**5.1 Save Plan Document**
+Decide output behavior by mode:
+
+- `standalone` → may save a plan document under `plans/`
+- `draft_only` → must not write repo files; return the plan payload only
+
+**5.1 Save Plan Document (standalone only)**
 
 Write the final plan to a markdown file:
 
@@ -625,7 +644,7 @@ Review rounds: [N]
 
 **5.2 Output to User**
 
-After saving the file, display to user:
+If `standalone`, after saving the file, display to user:
 
 ```
 PLAN COMPLETE
@@ -644,6 +663,31 @@ Summary:
 Next: Review the plan and proceed with implementation when ready.
 ```
 
+If `draft_only`, display instead:
+
+```text
+PLAN DRAFT COMPLETE
+===================
+
+✓ Draft plan prepared for `/tp`
+
+Summary:
+- Goal: [1-sentence goal]
+- Steps: [N] implementation steps
+- Risks: [N] identified with mitigations
+- Readiness: [X]/100
+- Reviewer Chain: [N] reviewers passed in round [N]
+- Inspiration Ideas: [N] adopted, [N] adapted, [N] discarded across [N] inspiration providers
+
+Important:
+- No repo files were written
+- No `plans/*` file was created
+- No `.ccb/*` file was created
+- No implementation/source code was modified
+
+Next: return this plan to `/tp` and wait for explicit confirmation before any write.
+```
+
 ---
 
 ## Principles
@@ -658,6 +702,7 @@ Next: Review the plan and proceed with implementation when ready.
 8. **Auto-Correction with Limits**: Max 3 review rounds; escalate to user if any reviewer still fails
 9. **Concrete Deliverables**: Output actionable plan document, not just discussion notes
 10. **Research When Needed**: Use WebSearch for external knowledge when applicable
+11. **No Implementation Side Effects**: `draft_only` mode must be zero-write; even standalone mode may write only the plan document under `plans/`
 
 ---
 
@@ -669,4 +714,5 @@ Next: Review the plan and proceed with implementation when ready.
 - Do NOT use the `/ask` skill for Phase 2 or Phase 4; use direct foreground `ask --foreground` so the same turn can continue after the reply arrives.
 - If some inspiration providers are unavailable, continue with the remaining inspiration providers; if none remain, skip Phase 2 and proceed directly to Phase 3
 - If any configured reviewer is disabled (`null` / `off`) or unavailable, stop and ask the user to fix the reviewer chain before proceeding
-- Plans are saved to `plans/` directory with descriptive filenames
+- Standalone plans are saved to `plans/` directory with descriptive filenames
+- When invoked from `/tp`, always use `MODE: draft_only` and do not write any repo files

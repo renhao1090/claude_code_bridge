@@ -10,7 +10,8 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from askd.adapters.base import BaseProviderAdapter, ProviderRequest, ProviderResult, QueuedTask
+from askd.adapters.base import BaseProviderAdapter, ProviderRequest, ProviderResult, QueuedTask, should_notify_completion
+from askd.no_wrap import NoWrapCompletionTracker, normalize_json_only_reply, should_accept_nowrap_reply
 from askd_runtime import log_path, write_log
 from ccb_protocol import REQ_ID_PREFIX
 from completion_hook import notify_completion
@@ -110,7 +111,10 @@ class DroidAdapter(BaseProviderAdapter):
             log_reader.set_session_id_hint(session.droid_session_id)
         state = log_reader.capture_state()
 
-        prompt = wrap_droid_prompt(req.message, task.req_id)
+        if req.no_wrap:
+            prompt = req.message
+        else:
+            prompt = wrap_droid_prompt(req.message, task.req_id)
         backend.send_text(pane_id, prompt)
 
         deadline = None if float(req.timeout_s) < 0.0 else (time.time() + float(req.timeout_s))
@@ -125,6 +129,10 @@ class DroidAdapter(BaseProviderAdapter):
         anchor_collect_grace = min(deadline, time.time() + 2.0) if deadline else (time.time() + 2.0)
         rebounded = False
         tail_bytes = int(os.environ.get("CCB_DASKD_REBIND_TAIL_BYTES", str(2 * 1024 * 1024)))
+        no_wrap_idle_timeout = float(
+            os.environ.get("CCB_DASKD_NO_WRAP_IDLE_TIMEOUT", os.environ.get("CCB_ASKD_NO_WRAP_IDLE_TIMEOUT", "5.0"))
+        )
+        no_wrap_tracker = NoWrapCompletionTracker(req.message, no_wrap_idle_timeout)
         pane_check_interval = float(os.environ.get("CCB_DASKD_PANE_CHECK_INTERVAL", "2.0"))
         last_pane_check = time.time()
 
@@ -163,7 +171,16 @@ class DroidAdapter(BaseProviderAdapter):
 
             events, state = log_reader.wait_for_events(state, wait_step)
             if not events:
-                if (not rebounded) and (not anchor_seen) and time.time() >= anchor_grace_deadline:
+                combined = "\n".join(chunks)
+                if req.no_wrap and no_wrap_tracker.observe(combined):
+                    _write_log(
+                        f"[WARN] Droid no-wrap reply idle for {no_wrap_idle_timeout}s without protocol markers, "
+                        f"accepting as complete req_id={task.req_id}"
+                    )
+                    done_seen = True
+                    done_ms = _now_ms() - started_ms
+                    break
+                if (not rebounded) and (not anchor_seen) and ((not req.no_wrap) or (not chunks)) and time.time() >= anchor_grace_deadline:
                     log_reader = DroidLogReader(work_dir=Path(session.work_dir))
                     log_hint = log_reader.current_session_path()
                     state = _tail_state_for_log(log_hint, tail_bytes=tail_bytes)
@@ -180,10 +197,17 @@ class DroidAdapter(BaseProviderAdapter):
                     continue
                 if role != "assistant":
                     continue
-                if (not anchor_seen) and time.time() < anchor_collect_grace:
+                if (not req.no_wrap) and (not anchor_seen) and time.time() < anchor_collect_grace:
                     continue
                 chunks.append(text)
                 combined = "\n".join(chunks)
+                if req.no_wrap:
+                    if should_accept_nowrap_reply(req.message, combined):
+                        _write_log(f"[INFO] Droid no-wrap reply accepted via valid JSON payload req_id={task.req_id}")
+                        done_seen = True
+                        done_ms = _now_ms() - started_ms
+                        break
+                    continue
                 if is_done_text(combined, task.req_id):
                     done_seen = True
                     done_ms = _now_ms() - started_ms
@@ -193,10 +217,12 @@ class DroidAdapter(BaseProviderAdapter):
                 break
 
         combined = "\n".join(chunks)
-        final_reply = extract_reply_for_req(combined, task.req_id)
+        final_reply = combined.strip() if req.no_wrap else extract_reply_for_req(combined, task.req_id)
+        normalized_reply = normalize_json_only_reply(req.message, final_reply)
+        if normalized_reply is not None:
+            final_reply = normalized_reply
 
-        # Skip completion hook for cancelled tasks
-        if not task.cancelled:
+        if should_notify_completion(req, task):
             notify_completion(
                 provider="droid",
                 output_file=req.output_path,
@@ -210,7 +236,8 @@ class DroidAdapter(BaseProviderAdapter):
                 work_dir=req.work_dir,
             )
         else:
-            _write_log(f"[INFO] Task cancelled, skipping completion hook: req_id={task.req_id}")
+            reason = "cancelled" if task.cancelled else "foreground_request"
+            _write_log(f"[INFO] Skipping completion hook ({reason}): req_id={task.req_id}")
 
         result = ProviderResult(
             exit_code=0 if done_seen else 2,

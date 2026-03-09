@@ -70,6 +70,19 @@ def _has_remaining_work(state: dict[str, Any]) -> bool:
     return Cursor.from_state(state).type != "none"
 
 
+def _plan_approval_status(state: dict[str, Any]) -> str:
+    meta = state.get("meta") if isinstance(state.get("meta"), dict) else {}
+    approval = meta.get("planApproval") if isinstance(meta.get("planApproval"), dict) else {}
+    return str(approval.get("status") or "").strip().lower()
+
+
+def _clear_cached_state(path: Path) -> None:
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return
+
+
 def _has_codex_session(repo: Path) -> bool:
     if os.environ.get("CODEX_PANE_ID"):
         return True
@@ -135,6 +148,13 @@ def _run_once_locked(
         if trigger_on_missing_state:
             return 0, {"status": "noop", "reason": "no state.json"}
         return 0, {"status": "noop", "reason": "missing_state"}
+
+    approval_status = _plan_approval_status(state)
+    if approval_status and approval_status not in {"confirmed", "approved"}:
+        # Drop any stale autoloop cursor so the confirmed write triggers even if it keeps
+        # the same `current` pointer as a previously cached task.
+        _clear_cached_state(state_file)
+        return 0, {"status": "noop", "reason": "plan_unconfirmed", "planApprovalStatus": approval_status}
 
     if not _has_codex_session(repo):
         return 1, {"status": "fail", "reason": "no codex session (.codex-session/CODEX_PANE_ID missing)"}
